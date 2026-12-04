@@ -199,7 +199,7 @@ function defaultSettings() {
     depositSingle: 2150, depositThree: 5300,
     billingEmail: '', accountsEmail: '',
     /* Customer disconnection notice (rentals longer than noticeMinDays) */
-    itemCatalog: [], quoteValidDays: 14,
+    itemCatalog: [], quoteValidDays: 14, teamPins: {},
     noticeMinDays: 30, noticeDays: 3, extensionDays: 1,
     noticeSignature: 'Temporary Supply Section',
     noticeSubject: 'Reminder: temporary meter board disconnection on {discDate} – {appNo}',
@@ -305,11 +305,30 @@ function ensureAccount(app, items) {
   return acc;
 }
 function billLinkNo(no) { var b = S.bills.find(function (x) { return x.billNo === no; }); return b ? link(no, 'viewBill', b.id) : esc(no); }
-function canAccounts() { return team() === 'Accounts' || team() === 'Admin'; }
+/* ---------- TEAM RIGHTS (configured in Settings → Team rights) ---------- */
+var RIGHT_MODULES = [['applications', 'Applications'], ['technical', 'Technical Team'], ['billing', 'Billing Team'], ['payments', 'Payments'], ['refunds', 'Refunds'], ['accounts', 'Accounts Team'], ['boards', 'Temp Boards'], ['settings', 'Settings']];
+function defaultTeamRights() { var d = {}; TEAMS.forEach(function (t) { d[t] = { modules: RIGHT_MODULES.map(function (m) { return m[0]; }), approveRefunds: t === 'Accounts' || t === 'Admin' }; }); return d; }
+function teamRights(t) { t = t || team(); var r = S.settings && S.settings.teamRights && S.settings.teamRights[t]; return r || defaultTeamRights()[t] || { modules: [], approveRefunds: false }; }
+function canView(route) { if (route === 'dashboard' || !S.settings) return true; if (team() === 'Admin') return true; return teamRights().modules.indexOf(route) >= 0; }
+function canAccounts() { return team() === 'Admin' || !!teamRights().approveRefunds; }
+function setRight(t, k, on) { var r = S.settings.teamRights[t]; if (k === 'approveRefunds') { r.approveRefunds = on; return; } var i = r.modules.indexOf(k); if (on && i < 0) r.modules.push(k); if (!on && i >= 0) r.modules.splice(i, 1); }
+function teamRightsCard(st) {
+  var cell = function (t, key) { var admin = t === 'Admin', on = admin || (key === 'approveRefunds' ? !!st.teamRights[t].approveRefunds : st.teamRights[t].modules.indexOf(key) >= 0); return '<td style="text-align:center"><input type="checkbox" style="width:auto" ' + (on ? 'checked' : '') + (admin ? ' disabled' : '') + ' onchange="setRight(\'' + t + '\',\'' + key + '\',this.checked)"></td>'; };
+  return '<div class="card"><div class="flex between" style="margin-bottom:6px"><h2 style="margin:0">Team rights</h2><button class="btn sm" onclick="S.settings.teamRights=defaultTeamRights();render(true)">Reset to default</button></div>' +
+    '<div class="hint" style="margin-bottom:10px">Choose which modules each team sees in the menu, and which team can approve / return / pay refunds. Admin always has everything. Dashboard is always visible. Team is chosen by each user under “Officer → change”.</div>' +
+    '<div class="tw"><table><thead><tr><th>Module / right</th>' + TEAMS.map(function (t) { return '<th style="text-align:center">' + esc(t) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    '<tr><td>Dashboard <span class="hint">(always)</span></td>' + TEAMS.map(function () { return '<td style="text-align:center"><input type="checkbox" style="width:auto" checked disabled></td>'; }).join('') + '</tr>' +
+    RIGHT_MODULES.map(function (m) { return '<tr><td>' + m[1] + '</td>' + TEAMS.map(function (t) { return cell(t, m[0]); }).join('') + '</tr>'; }).join('') +
+    '<tr><td>Approve / return / pay refunds</td>' + TEAMS.map(function (t) { return cell(t, 'approveRefunds'); }).join('') + '</tr>' +
+    '<tr><td>Team PIN <span class="hint">(optional, 4+ characters)</span></td>' + TEAMS.map(function (t) { return '<td><input value="' + esc((st.teamPins || {})[t] || '') + '" placeholder="none" autocomplete="off" style="min-width:80px" onchange="S.settings.teamPins=S.settings.teamPins||{};S.settings.teamPins[\'' + t + '\']=this.value.trim()"></td>'; }).join('') + '</tr>' +
+    '</tbody></table></div><div class="hint mt">⚠ This controls what the menu shows and what each team can open — it is a convenience, not strong security. The PIN is asked when someone switches to that team on a device; it is stored in the shared settings, so anyone with database access can read it. Use Firebase security rules if you need hard protection.</div></div>';
+}
 function normSettings(x) {
   var st = Object.assign(defaultSettings(), x || {});
   if (+st.depositSingle === 1000 && +st.depositThree === 3000) { st.depositSingle = 2150; st.depositThree = 5300; }
   if (!st.tariffs || !st.tariffs.length) st.tariffs = defaultSettings().tariffs;
+  var dr = defaultTeamRights(); st.teamRights = st.teamRights || {}; TEAMS.forEach(function (t) { if (!st.teamRights[t]) st.teamRights[t] = dr[t]; if (!st.teamRights[t].modules) st.teamRights[t].modules = dr[t].modules; });
+  st.teamPins = st.teamPins || {};
   return st;
 }
 function boardHasHistory(id) { return S.apps.some(function (a) { return a.connection && a.connection.boardId === id; }); }
@@ -543,16 +562,17 @@ function navCounts() {
 }
 function renderNav() {
   var c = navCounts();
-  $('#nav').innerHTML = NAV.map(function (n) { return '<a class="' + (ROUTE === n[0] ? 'on' : '') + '" ' + oc('go', n[0]) + '><span class="ic">' + n[1] + '</span>' + n[2] + (c[n[0]] ? '<span class="cnt">' + c[n[0]] + '</span>' : '') + '</a>'; }).join('');
+  $('#nav').innerHTML = NAV.filter(function (n) { return canView(n[0]); }).map(function (n) { return '<a class="' + (ROUTE === n[0] ? 'on' : '') + '" ' + oc('go', n[0]) + '><span class="ic">' + n[1] + '</span>' + n[2] + (c[n[0]] ? '<span class="cnt">' + c[n[0]] + '</span>' : '') + '</a>'; }).join('');
 }
-function go(r) { location.hash = '#/' + r; toggleMenu(false); }
+function go(r) { if (!canView(r)) return toast('Your team (' + team() + ') does not have access to this module', true); location.hash = '#/' + r; toggleMenu(false); }
 function toggleMenu(open) { $('#side').classList.toggle('open', open); $('#overlay').classList.toggle('show', open); }
 function topbar(title, sub, actions) { return '<div class="top"><div class="l"><button class="btn menu-btn" onclick="toggleMenu(true)">☰</button><div><h1>' + title + '</h1>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div></div><div class="flex">' + (actions || '') + '</div></div>'; }
 function render(force) {
   if (!S.settings) return;
-  var hash = JSON.stringify([S.boards, S.apps, S.bills, S.payments, S.refunds, S.accounts, S.readings, S.customers, S.settings, ROUTE, UI.techTab, UI.billTab, UI.refTab, UI.accTab]);
+  var hash = JSON.stringify([S.boards, S.apps, S.bills, S.payments, S.refunds, S.accounts, S.readings, S.customers, S.settings, ROUTE, team(), UI.techTab, UI.billTab, UI.refTab, UI.accTab]);
   if (!force && hash === LAST_HASH) return;
   LAST_HASH = hash;
+  if (!canView(ROUTE)) { ROUTE = 'dashboard'; try { history.replaceState(null, '', '#/dashboard'); } catch (e) { } }
   renderNav();
   var f = { dashboard: viewDashboard, applications: viewApplications, technical: viewTechnical, billing: viewBilling, payments: viewPayments, refunds: viewRefunds, accounts: viewAccountsTeam, boards: viewBoards, settings: viewSettings }[ROUTE] || viewDashboard;
   var y = window.scrollY;
@@ -588,7 +608,7 @@ function viewDashboard() {
     kpi('Unpaid bills', unpaid.length + ' <span class="muted" style="font-size:13px">' + money(sum(unpaid, function (b) { return b.net; })) + '</span>', unpaid.length ? 'warn' : '', 'billing') +
     kpi('Refunds in progress', refs.length + ' <span class="muted" style="font-size:13px">' + money(sum(refs, function (r) { return r.amount; })) + '</span>', '', canAccounts() ? 'accounts' : 'refunds') + '</div>';
   var single = av.filter(function (b) { return b.phase === 'Single'; }).length, three = av.filter(function (b) { return b.phase === 'Three'; }).length;
-  return topbar('Dashboard', fmtDate(t) + ' · ' + esc(officer() || '—') + ' (' + team() + ')', '<button class="btn pri" onclick="newApplication()">＋ New application</button>') + k +
+  return topbar('Dashboard', fmtDate(t) + ' · ' + esc(officer() || '—') + ' (' + team() + ')', canView('applications') ? '<button class="btn pri" onclick="newApplication()">＋ New application</button>' : '') + k +
     '<div class="grid g2" style="align-items:start"><div class="card"><h2>Alerts &amp; actions (' + al.length + ')</h2>' + (al.length ? al.map(alertHtml).join('') : '<div class="empty">No alerts — everything is on track ✓</div>') + '</div>' +
     '<div><div class="card"><h2>Next 7 days</h2>' + scheduleHtml(7) + '</div>' +
     '<div class="card"><h2>Board availability</h2><div class="grid g2"><div class="board-card"><div class="sub">Single phase available</div><b style="font-size:22px">' + single + '</b></div><div class="board-card"><div class="sub">Three phase available</div><b style="font-size:22px">' + three + '</b></div></div></div></div></div>';
@@ -1913,6 +1933,7 @@ function viewSettings() {
     '<div class="grid g3" style="margin-bottom:12px"><div class="field"><label>Band pro-rating</label><select onchange="S.settings.tariffProrate=this.value===\'1\'"><option value="1" ' + (st.tariffProrate ? 'selected' : '') + '>Pro-rate bands by billing days</option><option value="0" ' + (!st.tariffProrate ? 'selected' : '') + '>Fixed 30-day bands</option></select></div>' + n('Fuel surcharge / discount per unit', 'fuelAdj', 'Negative = discount (e.g. −0.12). 0 = none.') + n('GST % on bill', 'gstPct', '0 = not applied') + '</div><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr))">' + tariffs + '</div></div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:10px"><h2 style="margin:0">Cable sizes &amp; rates (excess length)</h2><button class="btn sm" onclick="S.settings.cables.push({id:uid(),size:\'\',phase:\'Single\',rate:0});render(true)">＋ Add cable</button></div><div class="hint" style="margin-bottom:8px">Charge = excess metres × rate × days connected.</div><div class="tw"><table><thead><tr><th>Cable size</th><th>Phase</th><th>Rate per metre per day</th><th></th></tr></thead><tbody>' + (cab || '<tr><td colspan="4" class="empty">No cables</td></tr>') + '</tbody></table></div></div>' +
     '<div class="card"><h2>Team contacts</h2><div class="grid g2">' + tx('Billing team email', 'billingEmail', 'billing@…') + tx('Accounts team email', 'accountsEmail', 'accounts@…') + '</div><div class="hint mt">Used by the Email buttons on reading requests and refunds.</div></div>' +
+    teamRightsCard(st) +
     '<div class="card"><h2>Item price list</h2><div class="hint" style="margin-bottom:10px">Used for site-survey quotations and damage charges (suggestions and default rates). Items not on the list can still be typed in freely.</div><div class="tw"><table class="mini"><thead><tr><th>Item</th><th style="width:110px">Unit</th><th style="width:130px">Rate (MVR)</th><th></th></tr></thead><tbody>' + (st.itemCatalog || []).map(function (c, i) { return '<tr><td><input value="' + esc(c.name) + '" onchange="S.settings.itemCatalog[' + i + '].name=this.value"></td><td><input value="' + esc(c.unit || '') + '" onchange="S.settings.itemCatalog[' + i + '].unit=this.value"></td><td><input type="number" min="0" step="0.01" value="' + esc(c.rate) + '" onchange="S.settings.itemCatalog[' + i + '].rate=+this.value"></td><td class="right"><button class="btn sm bad" onclick="S.settings.itemCatalog.splice(' + i + ',1);render(true)">×</button></td></tr>'; }).join('') + '</tbody></table></div><div class="flex mt"><button class="btn sm" onclick="S.settings.itemCatalog.push({id:uid(),name:\'\',unit:\'pcs\',rate:0});render(true)">＋ Add item</button></div><div class="grid g3 mt">' + n('Quotation valid for (days)', 'quoteValidDays') + '</div></div>' +
     '<div class="card"><h2>Customer disconnection notice</h2><div class="hint" style="margin-bottom:10px">For rentals planned longer than the minimum below, the team gets an <b>✉ Notice</b> button (and a dashboard alert) to email the customer before the disconnection date.</div><div class="grid g3">' + n('Offer notice when rental is longer than (days)', 'noticeMinDays') + n('Send notice — days before disconnection', 'noticeDays', 'Alert appears from this many days before.') + n('Extension reply deadline — days before disconnection', 'extensionDays', 'Shown as the “reply by” date in the email.') + '</div><div class="grid g2 mt">' + tx('Email subject', 'noticeSubject') + tx('Signature / sender name', 'noticeSignature') + '</div><div class="field mt"><label>Email message</label><textarea rows="14" style="min-height:260px" onchange="S.settings.noticeBody=this.value">' + esc(st.noticeBody) + '</textarea><div class="hint">Placeholders: {customer} {appNo} {board} {meterNo} {site} {connDate} {discDate} {discDateLong} {replyBy} {extPeriod} {maxDate} {maxDays} {daysLeft} {duration} {signature}</div></div><div class="flex mt"><button class="btn sm" onclick="S.settings.noticeSubject=defaultSettings().noticeSubject;S.settings.noticeBody=defaultSettings().noticeBody;render(true)">Reset wording to default</button></div></div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:10px"><h2 style="margin:0">Required documents</h2><button class="btn sm" onclick="S.settings.docTypes.push({id:uid(),name:\'\',required:false});render(true)">＋ Add document</button></div><div class="tw"><table><tbody>' + docs + '</tbody></table></div></div>' +
@@ -1923,6 +1944,7 @@ async function saveSettingsBtn() {
   if (st.cables.some(function (c) { return !String(c.size).trim(); })) return toast('Every cable needs a size name', true);
   if (st.docTypes.some(function (d) { return !String(d.name).trim(); })) return toast('Every document needs a name', true);
   if (+st.billAlertDays >= +st.maxDays) return toast('Billing days must be less than the maximum period', true);
+  for (var tk in (st.teamPins || {})) { var pv = st.teamPins[tk]; if (!pv) delete st.teamPins[tk]; else if (String(pv).length < 4) return toast('Team PIN for ' + tk + ' must be at least 4 characters', true); }
   st.itemCatalog = (st.itemCatalog || []).filter(function (i) { return String(i.name || '').trim(); });
   if (+st.noticeDays <= +st.extensionDays) return toast('Notice must be sent earlier than the extension reply deadline', true);
   if (!String(st.noticeBody || '').trim() || !String(st.noticeSubject || '').trim()) return toast('Customer notice needs a subject and message', true);
@@ -2044,11 +2066,15 @@ function closeModal() { if (LAYERS.length) { LAYERS.pop().remove(); return; } $(
 $('#modal').addEventListener('mousedown', function (e) { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (LAYERS.length || $('#modal').classList.contains('show'))) closeModal(); });
 function setOfficer() {
-  var o = OFF(); C = { name: o.name || '', team: o.team || 'Front Office' };
-  openModal('Who is using this portal?', '<div class="grid g2">' + fld('Your name', 'name', { req: 1 }) + fld('Team', 'team', { options: TEAMS }) + '</div><div class="hint mt">Recorded on actions, receipts, bills and refund messages.</div>', { foot: '<button class="btn pri" onclick="saveOfficer()">Continue</button>' });
+  var o = OFF(); C = { name: o.name || '', team: o.team || 'Front Office', pin: '' };
+  openModal('Who is using this portal?', '<div class="grid g2">' + fld('Your name', 'name', { req: 1 }) + fld('Team', 'team', { options: TEAMS }) + (S.settings && Object.keys(S.settings.teamPins || {}).length ? fld('Team PIN', 'pin', { type: 'password', hint: 'Only needed if your team has a PIN.' }) : '') + '</div><div class="hint mt">Recorded on actions, receipts, bills and refund messages. Your team decides which modules you see.</div>', { foot: '<button class="btn pri" onclick="saveOfficer()">Continue</button>' });
   bindInputs(topModal(), C);
 }
-function saveOfficer() { if (!String(C.name).trim()) return toast('Enter your name', true); try { localStorage.setItem('tbm_officer2', JSON.stringify({ name: C.name.trim(), team: C.team })); } catch (e) { } updateOfficer(); closeModal(); LAST_HASH = ''; render(); }
+function saveOfficer() {
+  if (!String(C.name).trim()) return toast('Enter your name', true);
+  var need = S.settings && (S.settings.teamPins || {})[C.team];
+  if (need && OFF().team !== C.team && String(C.pin || '').trim() !== need) return toast('Incorrect PIN for ' + C.team, true);
+  try { localStorage.setItem('tbm_officer2', JSON.stringify({ name: C.name.trim(), team: C.team })); } catch (e) { } updateOfficer(); closeModal(); LAST_HASH = ''; render(true); }
 function updateOfficer() { $('#officer-name').textContent = (officer() || '—') + (officer() ? ' · ' + team() : ''); }
 setInterval(function () { LAST_HASH = ''; if (!$('#modal').classList.contains('show') && document.activeElement.tagName !== 'INPUT') render(); }, 5 * 60000); // refresh day-based alerts
 
