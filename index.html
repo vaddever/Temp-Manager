@@ -319,7 +319,7 @@ function teamRightsCard(st) {
     '<div class="tw"><table><thead><tr><th>Module / right</th>' + TEAMS.map(function (t) { return '<th style="text-align:center">' + esc(t) + '</th>'; }).join('') + '</tr></thead><tbody>' +
     '<tr><td>Dashboard <span class="hint">(always)</span></td>' + TEAMS.map(function () { return '<td style="text-align:center"><input type="checkbox" style="width:auto" checked disabled></td>'; }).join('') + '</tr>' +
     RIGHT_MODULES.map(function (m) { return '<tr><td>' + m[1] + '</td>' + TEAMS.map(function (t) { return cell(t, m[0]); }).join('') + '</tr>'; }).join('') +
-    '<tr><td>Approve / return / pay refunds</td>' + TEAMS.map(function (t) { return cell(t, 'approveRefunds'); }).join('') + '</tr>' +
+    '<tr><td>Approve / return / pay refunds <span class="hint">(only inside Accounts Team module)</span></td>' + TEAMS.map(function (t) { return cell(t, 'approveRefunds'); }).join('') + '</tr>' +
     '<tr><td>Team PIN <span class="hint">(optional, 4+ characters)</span></td>' + TEAMS.map(function (t) { return '<td><input value="' + esc((st.teamPins || {})[t] || '') + '" placeholder="none" autocomplete="off" style="min-width:80px" onchange="S.settings.teamPins=S.settings.teamPins||{};S.settings.teamPins[\'' + t + '\']=this.value.trim()"></td>'; }).join('') + '</tr>' +
     '</tbody></table></div><div class="hint mt">⚠ This controls what the menu shows and what each team can open — it is a convenience, not strong security. The PIN is asked when someone switches to that team on a device; it is stored in the shared settings, so anyone with database access can read it. Use Firebase security rules if you need hard protection.</div></div>';
 }
@@ -519,9 +519,9 @@ function getAlerts() {
     }
   });
   S.refunds.forEach(function (r) {
-    if (r.status === 'Draft') out.push({ lv: 'warn', title: 'Refund — bank details needed', text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id });
+    if (r.status === 'Draft') out.push({ lv: 'warn', title: 'Refund — bank details needed', text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id, act: canAccounts() ? 'refundacc' : '', accTab: r.status === 'Approved' ? 'approved' : 'inbox' });
     if (r.status === 'Returned') out.push({ lv: 'warn', title: 'Refund returned by Accounts', text: r.refundNo + ' · ' + r.customer, refund: r.id });
-    if (r.status === 'With Accounts' || r.status === 'Approved') out.push({ lv: canAccounts() ? 'warn' : 'info', title: 'Refund ' + (r.status === 'Approved' ? 'approved — awaiting payment by Accounts' : 'with Accounts — to review'), text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id });
+    if (r.status === 'With Accounts' || r.status === 'Approved') out.push({ lv: canAccounts() ? 'warn' : 'info', title: 'Refund ' + (r.status === 'Approved' ? 'approved — awaiting payment by Accounts' : 'with Accounts — to review'), text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id, act: canAccounts() ? 'refundacc' : '', accTab: r.status === 'Approved' ? 'approved' : 'inbox' });
   });
   var order = { bad: 0, warn: 1, info: 2 };
   return out.sort(function (x, y) { return order[x.lv] - order[y.lv]; });
@@ -553,9 +553,9 @@ function navCounts() {
   var t = today();
   return {
     technical: S.apps.filter(function (a) { return (a.status === 'Pending Connection' && a.reqConnDate <= t) || (a.status === 'Connected' && a.disconnection && a.disconnection.scheduledDate <= t); }).length + S.apps.filter(surveyNeedsTech).length,
-    applications: S.apps.filter(function (a) { return a.survey && a.survey.status === 'With Applications'; }).length,
+    applications: S.apps.filter(function (a) { return a.survey && a.survey.status === 'With Applications'; }).length + S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0; }).length,
     billing: S.readings.filter(function (r) { return r.status === 'Open'; }).length,
-    payments: S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0; }).length,
+    payments: S.bills.filter(function (b) { return b.status === 'Unpaid'; }).length,
     refunds: S.refunds.filter(function (r) { return r.status === 'Draft' || r.status === 'Returned'; }).length,
     accounts: S.refunds.filter(function (r) { return r.status === 'With Accounts' || r.status === 'Approved'; }).length
   };
@@ -608,22 +608,29 @@ function viewDashboard() {
     kpi('Unpaid bills', unpaid.length + ' <span class="muted" style="font-size:13px">' + money(sum(unpaid, function (b) { return b.net; })) + '</span>', unpaid.length ? 'warn' : '', 'billing') +
     kpi('Refunds in progress', refs.length + ' <span class="muted" style="font-size:13px">' + money(sum(refs, function (r) { return r.amount; })) + '</span>', '', canAccounts() ? 'accounts' : 'refunds') + '</div>';
   var single = av.filter(function (b) { return b.phase === 'Single'; }).length, three = av.filter(function (b) { return b.phase === 'Three'; }).length;
-  return topbar('Dashboard', fmtDate(t) + ' · ' + esc(officer() || '—') + ' (' + team() + ')', canView('applications') ? '<button class="btn pri" onclick="newApplication()">＋ New application</button>' : '') + k +
+  return topbar('Dashboard', fmtDate(t) + ' · ' + esc(officer() || '—') + ' (' + team() + ')', '') + k +
     '<div class="grid g2" style="align-items:start"><div class="card"><h2>Alerts &amp; actions (' + al.length + ')</h2>' + (al.length ? al.map(alertHtml).join('') : '<div class="empty">No alerts — everything is on track ✓</div>') + '</div>' +
     '<div><div class="card"><h2>Next 7 days</h2>' + scheduleHtml(7) + '</div>' +
     '<div class="card"><h2>Board availability</h2><div class="grid g2"><div class="board-card"><div class="sub">Single phase available</div><b style="font-size:22px">' + single + '</b></div><div class="board-card"><div class="sub">Three phase available</div><b style="font-size:22px">' + three + '</b></div></div></div></div></div>';
 }
 function kpi(label, val, cls, route) { return '<div class="kpi link ' + cls + '" ' + oc('go', route) + '><span>' + label + '</span><b>' + val + '</b></div>'; }
+function goTech(tab) { UI.techTab = tab; go('technical'); }
+function goApps(f) { UI.appStatus = f || ''; go('applications'); }
+function goBill(tab) { UI.billTab = tab; go('billing'); }
+function goAcc(tab) { UI.accTab = tab; go('accounts'); }
+function canApproveRefund() { return canAccounts() && ROUTE === 'accounts'; }
 function alertHtml(a) {
   var btn = '', view = a.app ? '<button class="btn sm" ' + oc('viewApp', a.app) + '>View</button>' : '<button class="btn sm" ' + oc('viewRefund', a.refund) + '>Open</button>';
-  if (a.act === 'connect') btn = '<button class="btn sm pri" ' + oc('connectModal', a.app) + '>Connect</button>';
-  if (a.act === 'survey') btn = '<button class="btn sm pri" ' + oc('surveyModal', a.app) + '>Survey</button>';
-  if (a.act === 'quote') btn = '<button class="btn sm pri" ' + oc('quoteModal', a.app) + '>Create quotation</button>';
-  if (a.act === 'decision') btn = '<button class="btn sm pri" ' + oc('quoteDecisionModal', a.app) + '>Record decision</button>';
-  if (a.act === 'notice') btn = '<button class="btn sm pri" ' + oc('noticeModal', a.app) + '>✉ Send notice</button>';
-  if (a.act === 'disconnect') btn = '<button class="btn sm warn" ' + oc('disconnectModal', a.app) + '>Disconnect</button>';
-  if (a.act === 'bill') btn = '<button class="btn sm bad" ' + oc('interimModal', a.app) + '>Reading &amp; bill</button>';
-  if (a.act === 'deposit') btn = '<button class="btn sm pri" ' + oc('depositPaymentModal', a.app) + '>Collect</button>';
+  var b = function (cls, label, fn) { return '<button class="btn sm ' + cls + '" onclick="' + fn + '">' + label + '</button>'; };
+  if (a.act === 'connect') btn = b('pri', 'Connect ›', "goTech('connect')");
+  if (a.act === 'survey') btn = b('pri', 'Survey ›', "goTech('survey')");
+  if (a.act === 'notice') btn = b('pri', '✉ Send notice ›', "goTech('connected')");
+  if (a.act === 'disconnect') btn = b('warn', 'Disconnect ›', "goTech('connected')");
+  if (a.act === 'quote') btn = b('pri', 'Create quotation ›', "goApps('__survey')");
+  if (a.act === 'decision') btn = b('pri', 'Record decision ›', "goApps('__survey')");
+  if (a.act === 'deposit') btn = b('pri', 'Collect ›', "goApps('__deposit')");
+  if (a.act === 'bill') btn = b('bad', 'Create bill ›', "goBill('active')");
+  if (a.act === 'refundacc') btn = b('pri', 'Accounts ›', "goAcc('" + a.accTab + "')");
   return '<div class="alert a-' + a.lv + '"><div class="t"><b>' + esc(a.title) + '</b><span>' + esc(a.text) + '</span></div>' + view + btn + '</div>';
 }
 function scheduleHtml(nDays) {
@@ -638,7 +645,7 @@ function scheduleHtml(nDays) {
   return Object.keys(groups).map(function (d) {
     return '<div class="sched-day"><h4>' + (d === t ? 'Today · ' : '') + fmtDate(d) + '</h4>' + groups[d].map(function (i) {
       var b = i.type === 'Connect' ? '<span class="badge b-pri">Connect</span>' : '<span class="badge b-warn">Disconnect</span>';
-      var act = i.type === 'Connect' ? '<button class="btn sm pri" ' + oc('connectModal', i.a.id) + '>Connect</button>' : '<button class="btn sm warn" ' + oc('disconnectModal', i.a.id) + '>Disconnect</button>';
+      var act = i.type === 'Connect' ? '<button class="btn sm pri" onclick="goTech(\'connect\')">Technical ›</button>' : '<button class="btn sm warn" onclick="goTech(\'connected\')">Technical ›</button>';
       return '<div class="sched-item">' + b + (i.late ? '<span class="badge b-bad">Overdue</span>' : '') + '<div style="flex:1;min-width:0"><b>' + esc(i.a.appNo) + '</b> · ' + esc(i.a.customer.name) + '<div class="hint">' + esc(siteText(i.a.location)) + (i.a.connection ? ' · ' + esc(i.a.connection.boardName) : ' · ' + i.a.location.phase + ' phase') + '</div></div>' + act + '</div>';
     }).join('') + '</div>';
   }).join('');
@@ -649,13 +656,13 @@ function viewApplications() {
   var sts = ['Submitted', 'Pending Connection', 'Connected', 'Disconnected', 'Closed', 'Cancelled'];
   return topbar('Applications', S.apps.length + ' total', '<button class="btn pri" onclick="newApplication()">＋ New application</button>') +
     '<div class="toolbar"><input placeholder="Search name, ID, app no, phone…" value="' + esc(UI.appQ) + '" oninput="UI.appQ=this.value;renderAppsTable()">' +
-    '<select onchange="UI.appStatus=this.value;renderAppsTable()"><option value="">All statuses</option>' + sts.map(function (s) { return '<option ' + (UI.appStatus === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '<option value="__survey" ' + (UI.appStatus === '__survey' ? 'selected' : '') + '>Survey quotation pending</option></select></div><div class="tw" id="apps-table"></div>';
+    '<select onchange="UI.appStatus=this.value;renderAppsTable()"><option value="">All statuses</option>' + sts.map(function (s) { return '<option ' + (UI.appStatus === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '<option value="__deposit" ' + (UI.appStatus === '__deposit' ? 'selected' : '') + '>Deposit pending collection</option><option value="__survey" ' + (UI.appStatus === '__survey' ? 'selected' : '') + '>Survey quotation pending</option></select></div><div class="tw" id="apps-table"></div>';
 }
 function renderAppsTable() {
   var el = $('#apps-table'); if (!el) return;
   var q = UI.appQ.toLowerCase();
   var list = S.apps.filter(function (a) {
-    if (UI.appStatus === '__survey') { if (!(a.survey && a.survey.status === 'With Applications')) return false; } else if (UI.appStatus && a.status !== UI.appStatus) return false;
+    if (UI.appStatus === '__survey') { if (!(a.survey && a.survey.status === 'With Applications')) return false; } else if (UI.appStatus === '__deposit') { if (!(a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0)) return false; } else if (UI.appStatus && a.status !== UI.appStatus) return false;
     return !q || [a.appNo, a.customer.name, a.customer.idNo, a.customer.phone, islandName(a.location), a.location.atoll, a.location.address, a.connection && a.connection.boardName].join(' ').toLowerCase().indexOf(q) >= 0;
   }).sort(function (x, y) { return (y.createdAt || 0) - (x.createdAt || 0); });
   if (!list.length) { el.innerHTML = '<div class="empty">No applications found</div>'; return; }
@@ -929,27 +936,30 @@ function viewApp(id) {
   var acc = accountFor(a);
   var docs = (a.docs || []).length ? a.docs.map(function (d) { return '<span class="chip">📎 <a ' + oc('viewDoc', d.id) + '>' + esc(d.name) + '</a></span>'; }).join(' ') : '<span class="muted">No documents</span>';
   var log = (a.log || []).slice().reverse().map(function (l) { return '<div class="hint">' + fmtDT(l.at) + ' · <b>' + esc(l.by) + '</b> — ' + esc(l.text) + '</div>'; }).join('');
-  var acts = [];
-  if (['Submitted', 'Pending Connection', 'Connected'].indexOf(a.status) >= 0) acts.push('<button class="btn" ' + oc('editApplication', a.id) + '>Edit</button>');
-  if (['Submitted', 'Pending Connection'].indexOf(a.status) >= 0) acts.push('<button class="btn bad" ' + oc('cancelApp', a.id) + '>Cancel application</button>');
-  if (a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0) acts.push('<button class="btn pri" ' + oc('depositPaymentModal', a.id) + '>Collect deposit</button>');
-  if (['Submitted', 'Pending Connection'].indexOf(a.status) >= 0) {
-    if (surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
-    if (a.survey && ['With Applications', 'Rejected'].indexOf(a.survey.status) >= 0) acts.push('<button class="btn pri" ' + oc('quoteModal', a.id) + '>Create quotation</button>');
-    if (a.survey && a.survey.status === 'Quoted') acts.push('<button class="btn" ' + oc('quoteModal', a.id) + '>Edit quotation</button><button class="btn pri" ' + oc('quoteDecisionModal', a.id) + '>Record decision</button>');
+  var acts = [], mApp = ROUTE === 'applications', mTech = ROUTE === 'technical', mBill = ROUTE === 'billing', open = ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0;
+  if (mApp) { /* Applications module: entry, deposit collection, survey quotation */
+    if (open || a.status === 'Connected') acts.push('<button class="btn" ' + oc('editApplication', a.id) + '>Edit</button>');
+    if (open) acts.push('<button class="btn bad" ' + oc('cancelApp', a.id) + '>Cancel application</button>');
+    if (a.deposit.status === 'Pending' && open) acts.push('<button class="btn pri" ' + oc('depositPaymentModal', a.id) + '>Collect deposit</button>');
+    if (open && a.survey && ['With Applications', 'Rejected'].indexOf(a.survey.status) >= 0) acts.push('<button class="btn pri" ' + oc('quoteModal', a.id) + '>Create quotation</button>');
+    if (open && a.survey && a.survey.status === 'Quoted') acts.push('<button class="btn" ' + oc('quoteModal', a.id) + '>Edit quotation</button><button class="btn pri" ' + oc('quoteDecisionModal', a.id) + '>Record decision</button>');
+    if (a.quote) acts.push('<button class="btn" ' + oc('printQuote', a.id) + '>Print quotation</button><button class="btn" ' + oc('mailQuote', a.id) + '>✉ Email quotation</button>');
+    if (a.status === 'Cancelled' && a.deposit.status === 'Held' && !refs.some(function (r) { return r.status !== 'Rejected'; })) acts.push('<button class="btn" ' + oc('createRefundForApp', a.id) + '>Refund deposit</button>');
   }
-  if (a.quote) acts.push('<button class="btn" ' + oc('printQuote', a.id) + '>Print quotation</button><button class="btn" ' + oc('mailQuote', a.id) + '>✉ Email quotation</button>');
-  if (a.status === 'Pending Connection') acts.push('<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
-  if (a.status === 'Connected') {
-    acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
-    acts.push('<button class="btn" ' + oc('rescheduleModal', a.id) + '>Reschedule disconnection</button>');
-    var ni0 = noticeInfo(a); if (ni0) acts.push('<button class="btn' + (ni0.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Disconnection notice' + (ni0.sent ? ' ✓' : '') + '</button>');
-    if (!openReading(a.id)) acts.push('<button class="btn" ' + oc('sendToBilling', a.id) + '>Send to Billing team</button>');
-    acts.push('<button class="btn ' + (openReading(a.id) ? 'bad' : '') + '" ' + oc('interimModal', a.id) + '>Reading &amp; interim bill</button>');
-    acts.push('<button class="btn warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button>');
+  if (mTech) { /* Technical Team module: survey, connection, damage, disconnection */
+    if (open && surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
+    if (a.status === 'Pending Connection') acts.push('<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
+    if (a.status === 'Connected') {
+      acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
+      acts.push('<button class="btn" ' + oc('rescheduleModal', a.id) + '>Reschedule disconnection</button>');
+      var ni0 = noticeInfo(a); if (ni0) acts.push('<button class="btn' + (ni0.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Disconnection notice' + (ni0.sent ? ' ✓' : '') + '</button>');
+      if (!openReading(a.id)) acts.push('<button class="btn" ' + oc('sendToBilling', a.id) + '>Send to Billing team</button>');
+      acts.push('<button class="btn warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button>');
+    }
   }
-  if (a.status === 'Cancelled' && a.deposit.status === 'Held' && !refs.some(function (r) { return r.status !== 'Rejected'; })) acts.push('<button class="btn" ' + oc('createRefundForApp', a.id) + '>Refund deposit</button>');
+  if (mBill && a.status === 'Connected') acts.push('<button class="btn ' + (openReading(a.id) ? 'bad' : 'pri') + '" ' + oc('interimModal', a.id) + '>Reading &amp; create bill</button>');
   acts.push('<button class="btn" ' + oc('printApp', a.id) + '>Print</button>');
+  if (!mApp && !mTech && !mBill) acts.unshift('<span class="hint" style="margin-right:auto;order:-1">Actions are in the Applications, Technical Team and Billing modules.</span>');
   var body = tl + conn +
     '<div class="grid g2"><div class="sec"><h3>Applicant</h3><dl class="kv"><dt>Applicant / Responsible</dt><dd>' + esc(a.customer.name) + '</dd><dt>ID / Reg</dt><dd>' + esc(a.customer.idNo) + '</dd><dt>Phone</dt><dd>' + esc(a.customer.phone) + '</dd><dt>Email</dt><dd>' + esc(a.customer.email || '—') + '</dd><dt>Permanent meter</dt><dd>' + esc(a.customer.hasPermanentMeter) + (a.customer.permAccountNo ? ' · ' + esc(a.customer.permAccountNo) : '') + '</dd>' + (acc ? '<dt>Utility account</dt><dd>' + link(acc.accountNo, 'viewAccount', acc.id) + '</dd>' : '') + '</dl></div>' +
     '<div class="sec"><h3>Location, tariff &amp; contact</h3><dl class="kv"><dt>Installation Premises</dt><dd>' + esc(a.location.address) + '</dd><dt>Island</dt><dd>' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</dd><dt>Phase</dt><dd>' + a.location.phase + ' phase</dd><dt>Tariff category</dt><dd><b>' + esc(getTariff(a.tariffId).name) + '</b></dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + (a.contact.email ? '<br>' + esc(a.contact.email) : '') + '</dd>' + (a.location.landmark ? '<dt>Landmark</dt><dd>' + esc(a.location.landmark) + '</dd>' : '') + '</dl></div>' +
@@ -1026,9 +1036,8 @@ function viewPayments() {
   var unpaid = S.bills.filter(function (b) { return b.status === 'Unpaid'; }).sort(function (x, y) { return x.createdAt - y.createdAt; });
   var list = S.payments.filter(function (p) { return !UI.payType || p.type === UI.payType; }).sort(function (x, y) { return y.createdAt - x.createdAt; });
   var t = today(), todays = S.payments.filter(function (p) { return p.date === t; });
-  var h = topbar('Payments', 'Deposit collection and bill payments') +
-    '<div class="kpis"><div class="kpi ' + (pend.length ? 'warn' : '') + '"><span>Deposits to collect</span><b>' + pend.length + '</b></div><div class="kpi ' + (unpaid.length ? 'bad' : '') + '"><span>Unpaid bills</span><b style="font-size:20px">' + money(sum(unpaid, function (b) { return b.net; })) + '</b></div><div class="kpi ok"><span>Collected today</span><b style="font-size:20px">' + money(sum(todays, function (p) { return p.amount; })) + '</b></div><div class="kpi"><span>Deposits held</span><b style="font-size:20px">' + money(sum(S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Held'; }), function (a) { return a.deposit.balance; })) + '</b></div></div>';
-  if (pend.length) h += '<div class="card"><h2>Deposits pending collection</h2>' + pend.map(function (a) { return '<div class="alert a-warn"><div class="t"><b>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</b><span>' + a.location.phase + ' phase · connection ' + fmtDate(a.reqConnDate) + '</span></div><b>' + money(a.deposit.amount) + '</b><button class="btn sm pri" ' + oc('depositPaymentModal', a.id) + '>Collect</button></div>'; }).join('') + '</div>';
+  var h = topbar('Payments', 'Bill payments and receipts') +
+    '<div class="kpis"><div class="kpi ' + (unpaid.length ? 'bad' : '') + '"><span>Unpaid bills</span><b style="font-size:20px">' + money(sum(unpaid, function (b) { return b.net; })) + '</b></div><div class="kpi ok"><span>Collected today</span><b style="font-size:20px">' + money(sum(todays, function (p) { return p.amount; })) + '</b></div><div class="kpi"><span>Deposits held</span><b style="font-size:20px">' + money(sum(S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Held'; }), function (a) { return a.deposit.balance; })) + '</b></div></div>';
   var accs = {}; unpaid.forEach(function (b) { if (b.accountId && b.type !== 'Combined') accs[b.accountId] = (accs[b.accountId] || 0) + 1; });
   var multi = Object.keys(accs).filter(function (k) { return accs[k] > 1; });
   if (multi.length) h += '<div class="card"><h2>Customers with several unpaid bills</h2>' + multi.map(function (k) { var ac = find('accounts', k); return '<div class="alert a-info"><div class="t"><b>' + esc(ac.customerName) + ' · ' + esc(ac.accountNo) + '</b><span>' + accs[k] + ' unpaid bills · ' + money(sum(combinableBills(k), function (b) { return b.net; })) + '</span></div><button class="btn sm" ' + oc('viewAccount', k) + '>Account</button><button class="btn sm pri" ' + oc('combineBillsModal', k) + '>Bill together</button></div>'; }).join('') + '</div>';
@@ -1104,7 +1113,7 @@ function availableBoards() { return S.boards.filter(function (b) { return b.stat
 function connectModal(appId) {
   var a = getApp(appId); if (!a) return;
   if (a.status !== 'Pending Connection') return toast('This application is not waiting for connection', true);
-  if (a.deposit.status === 'Pending') { toast('Deposit must be collected before connection', true); return depositPaymentModal(appId); }
+  if (a.deposit.status === 'Pending') return toast('Deposit must be collected in the Applications module before connection', true);
   if (a.requiresSurvey && !surveyOk(a)) return toast('Site survey must be completed and the quotation accepted before connection (' + (a.survey ? a.survey.status : 'survey not done') + ')', true);
   var t = today();
   C = { appId: appId, boardId: '', date: a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t, reading: '', cableLength: '', cableId: '', discDate: a.reqDiscDate, technician: officer(), remarks: '' };
@@ -1320,8 +1329,8 @@ function copyReading(id) { var r = find('readings', id); navigator.clipboard.wri
 function viewBilling() {
   var open = S.readings.filter(function (r) { return r.status === 'Open'; }).sort(function (x, y) { return x.createdAt - y.createdAt; });
   var unpaid = S.bills.filter(function (b) { return b.status === 'Unpaid'; });
-  var tabs = [['requests', 'Meter reading requests', open.length], ['bills', 'Bills', S.bills.length], ['accounts', 'Utility accounts', S.accounts.length]];
-  var h = topbar('Billing Team', 'Meter readings, interim & final bills, utility accounts') +
+  var tabs = [['requests', 'Meter reading requests', open.length], ['active', 'Active services', S.apps.filter(function (a) { return a.status === 'Connected'; }).length], ['bills', 'Bills', S.bills.length], ['accounts', 'Utility accounts', S.accounts.length]];
+  var h = topbar('Billing Team', 'Meter readings, interim & final bills, utility accounts', '<button class="btn pri" onclick="UI.billTab=\'active\';render(true)">＋ Create bill</button>') +
     '<div class="kpis"><div class="kpi ' + (open.length ? 'bad' : '') + '"><span>Reading requests open</span><b>' + open.length + '</b></div><div class="kpi warn"><span>Outstanding</span><b style="font-size:20px">' + money(sum(unpaid, function (b) { return b.net; })) + '</b></div><div class="kpi"><span>Billed (all time)</span><b style="font-size:20px">' + money(sum(S.bills.filter(function (b) { return b.type !== 'Account'; }), function (b) { return b.total; })) + '</b></div><div class="kpi"><span>Utility accounts</span><b>' + S.accounts.length + '</b></div></div>' +
     '<div class="tabs">' + tabs.map(function (x) { return '<a class="' + (UI.billTab === x[0] ? 'on' : '') + '" onclick="UI.billTab=\'' + x[0] + '\';render(true)">' + x[1] + '<span class="cnt">' + x[2] + '</span></a>'; }).join('') + '</div>';
   if (UI.billTab === 'requests') {
@@ -1332,6 +1341,13 @@ function viewBilling() {
         (function () { var same = a ? open.filter(function (x) { var o = getApp(x.appId); return x.id !== r.id && o && o.customerId && o.customerId === a.customerId; }) : []; return same.length ? '<div class="pill-note info mt">Same customer has ' + same.length + ' other open request(s): ' + same.map(function (x) { return x.reqNo + ' (' + esc(x.boardName) + ')'; }).join(', ') + '. Bill each, then combine them under the utility account to issue one bill.</div>' : ''; })() + '<dl class="kv mt"><dt>Application</dt><dd>' + link(r.appNo, 'viewApp', r.appId) + ' · ' + esc(r.customer) + '</dd><dt>Board / meter</dt><dd><b>' + esc(r.boardName) + '</b> · ' + esc(r.meterNo) + '</dd><dt>Tariff</dt><dd>' + esc(r.tariffName) + '</dd><dt>Site</dt><dd>' + esc(r.site) + '</dd><dt>Contact</dt><dd>' + esc(r.contact) + '</dd><dt>Unbilled since</dt><dd>' + fmtDate(r.fromDate) + (a ? ' (' + daysSinceBilled(a) + ' days)' : '') + ' · last reading <b>' + r.lastReading + '</b></dd><dt>Reason</dt><dd>' + esc(r.reason) + '</dd></dl></div>';
     }).join('') : '<div class="card empty">No open meter reading requests. Boards kept over ' + S.settings.billAlertDays + ' days are sent here automatically.</div>') +
       (done.length ? '<div class="card"><h2>Recent</h2><div class="tw"><table><tbody>' + done.map(function (r) { return '<tr><td><b>' + r.reqNo + '</b></td><td>' + esc(r.appNo) + ' · ' + esc(r.customer) + '</td><td>' + esc(r.boardName) + '</td><td>' + statusBadge(r.status) + '</td><td>' + (r.billNo ? link(r.billNo, 'viewBill', r.billId) : esc(r.note || '')) + '</td></tr>'; }).join('') + '</tbody></table></div></div>' : '');
+  } else if (UI.billTab === 'active') {
+    var actv = S.apps.filter(function (a) { return a.status === 'Connected'; }).sort(function (x, y) { return String(periodStart(x)).localeCompare(String(periodStart(y))); });
+    h += '<div class="hint" style="margin-bottom:10px">Create a bill for a service that is <b>still connected</b>: enter the current meter reading and the bill covers usage since the last bill. The board stays connected — no disconnection needed.</div>' +
+      (actv.length ? '<div class="tw"><table><thead><tr><th>App no</th><th>Customer</th><th>Board / meter</th><th>Billed up to</th><th class="num">Unbilled days</th><th class="num">Last reading</th><th>Scheduled disconnection</th><th></th><th></th></tr></thead><tbody>' + actv.map(function (a) {
+        var ud = diffDays(periodStart(a), today()), rr = openReading(a.id);
+        return '<tr><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '<div class="hint">' + esc(siteText(a.location)) + '</div></td><td>' + esc(a.connection.boardName) + '<div class="hint">' + esc(a.connection.meterNo) + '</div></td><td>' + fmtDate(periodStart(a)) + '</td><td class="num">' + ud + (ud >= +S.settings.billAlertDays ? ' <span class="badge b-bad">Due</span>' : '') + '</td><td class="num">' + a.lastReading + '</td><td>' + fmtDate(a.disconnection.scheduledDate) + '</td><td>' + (rr ? '<span class="badge b-warn">Reading requested</span>' : '') + '</td><td class="right"><button class="btn sm pri" ' + oc('interimModal', a.id) + '>＋ Create bill</button></td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="card empty">No active services</div>');
   } else if (UI.billTab === 'bills') {
     var list = S.bills.filter(function (b) { return !UI.billStatus || b.status === UI.billStatus; }).sort(function (x, y) { return y.createdAt - x.createdAt; });
     h += '<div class="toolbar"><select onchange="UI.billStatus=this.value;render(true)"><option value="">All bills</option>' + ['Unpaid', 'Paid', 'Settled', 'Combined'].map(function (s) { return '<option ' + (UI.billStatus === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
@@ -1497,7 +1513,7 @@ function viewAccountsTeam() {
 }
 function viewRefund(id) {
   var r = find('refunds', id); C = clone(r); C._msg = '';
-  var fo = !canAccounts() || team() === 'Admin', acc = canAccounts();
+  var inAcc = ROUTE === 'accounts', fo = !inAcc && (!canAccounts() || team() === 'Admin'), acc = canApproveRefund();
   var editable = fo && (r.status === 'Draft' || r.status === 'Returned');
   var thread = r.thread.map(function (m) { return '<div class="msg ' + (m.team === 'Accounts' ? 'acc' : '') + '"><div class="hint"><b>' + esc(m.by) + '</b> · ' + esc(m.team) + ' · ' + fmtDT(m.at) + '</div>' + esc(m.text) + '</div>'; }).join('');
   var its = refundItems(r), others = (r.status === 'Draft' || r.status === 'Returned') ? combinableRefunds(r) : [];
@@ -1517,7 +1533,7 @@ function viewRefund(id) {
   if (editable) acts.push('<button class="btn" ' + oc('refundSaveDraft', r.id) + '>Save</button><button class="btn pri" ' + oc('refundAction', r.id, 'send') + '>Send to Accounts</button>');
   if (acc && r.status === 'With Accounts') acts.push('<button class="btn bad" ' + oc('refundAction', r.id, 'return') + '>Return to front office</button><button class="btn bad" ' + oc('refundAction', r.id, 'reject') + '>Reject</button><button class="btn pri" ' + oc('refundAction', r.id, 'approve') + '>Approve</button>');
   if (acc && r.status === 'Approved') acts.push('<button class="btn ok" ' + oc('refundPaidModal', r.id) + '>Record refund payment</button>');
-  if (!acc && (r.status === 'With Accounts' || r.status === 'Approved')) acts.push('<span class="hint" style="margin-right:auto;order:-1">Being processed by the Accounts team</span>');
+  if (!acc && (r.status === 'With Accounts' || r.status === 'Approved')) acts.push('<span class="hint" style="margin-right:auto;order:-1">' + (canAccounts() ? 'Approve, return and pay refunds in the Accounts Team module' : 'Being processed by the Accounts team') + '</span>');
   openModal('Refund ' + r.refundNo, body, { wide: true, foot: acts.join('') });
   bindInputs(topModal(), C);
 }
@@ -1532,7 +1548,7 @@ async function refundAction(id, act) {
     if (r.method !== 'Cash' && (!String(r.bank.bankName).trim() || !String(r.bank.accountName).trim() || !String(r.bank.accountNo).trim())) return err.textContent = 'Enter bank name, account name and account number.';
     r.status = 'With Accounts'; r.sentAt = Date.now(); pushMsg(r, 'Sent to Accounts for ' + r.method.toLowerCase() + ' of ' + money(r.amount) + (msg ? ' — ' + msg : ''));
   } else {
-    if (!canAccounts()) return err.textContent = 'Only the Accounts team can do this.';
+    if (!canApproveRefund()) return err.textContent = 'Refunds are approved or returned in the Accounts Team module by the Accounts team.';
     if (act === 'return' || act === 'reject') {
       if (!msg) return err.textContent = 'Write the reason in the message box first.';
       r.status = act === 'return' ? 'Returned' : 'Rejected'; pushMsg(r, (act === 'return' ? 'Returned to front office: ' : 'Rejected: ') + msg);
@@ -1541,7 +1557,7 @@ async function refundAction(id, act) {
   await saveDoc('refunds', r); toast('Refund ' + r.refundNo + ' — ' + r.status); viewRefund(id);
 }
 function refundPaidModal(id) {
-  if (!canAccounts()) return toast('Only the Accounts team can record refund payments', true);
+  if (!canApproveRefund()) return toast('Refund payments are recorded in the Accounts Team module by the Accounts team', true);
   var r = find('refunds', id);
   C = { refundId: id, paidDate: today(), paidMethod: r.method, paidRef: '', paidFrom: '' };
   openModal('Record refund payment — ' + r.refundNo, '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(r.customer) + '</dd><dt>Amount</dt><dd><b>' + money(r.amount) + '</b></dd><dt>Pay to</dt><dd>' + esc(r.bank.bankName) + ' · ' + esc(r.bank.accountName) + ' · ' + esc(r.bank.accountNo) + '</dd></dl></div><div class="grid g2">' +
