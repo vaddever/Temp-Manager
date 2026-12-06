@@ -197,7 +197,7 @@ function defaultSettings() {
     freeSingle: 50, freeThree: 25,
     maxDays: 60, billAlertDays: 30, warnDays: 7,
     depositSingle: 2150, depositThree: 5300,
-    boardCharges: { Single: { connCharge: 150, discCharge: 100, dailyRent: 25 }, Three: { connCharge: 350, discCharge: 250, dailyRent: 60 } },
+    boardCharges: { Single: { connCharge: 150, discCharge: 100, dailyRent: 25, kvaRate: 0 }, Three: { connCharge: 350, discCharge: 250, dailyRent: 60, kvaRate: 0 } },
     billingEmail: '', accountsEmail: '',
     /* Customer disconnection notice (rentals longer than noticeMinDays) */
     itemCatalog: [], quoteValidDays: 14, teamPins: {},
@@ -333,7 +333,7 @@ function normSettings(x) {
   var bc = defaultSettings().boardCharges; st.boardCharges = st.boardCharges || {}; ['Single', 'Three'].forEach(function (ph) { st.boardCharges[ph] = Object.assign({}, bc[ph], st.boardCharges[ph] || {}); });
   return st;
 }
-function boardHasHistory(id) { return S.apps.some(function (a) { return a.connection && a.connection.boardId === id; }); }
+function boardHasHistory(id) { return S.apps.some(function (a) { return a.connection && (a.connection.boardId === id || (a.connection.boxes || []).some(function (x) { return x.id === id; })); }); }
 
 /* ---------- data layer ---------- */
 function persistLocal() {
@@ -454,6 +454,12 @@ function computeBill(app, to, readingTo, isFinal) {
   var lines = [];
   if (first) lines.push({ desc: 'Connection charge', qty: 1, unit: '', rate: +c.connCharge || 0 });
   if (days > 0) lines.push({ desc: 'Board rent – ' + c.boardName + ' (' + c.phase + ' phase)', qty: days, unit: 'days', rate: +c.dailyRent || 0 });
+  if (c.kva && +c.kva.daily > 0 && days > 0) lines.push({ desc: 'kVA rent – ' + c.kva.kva + ' kVA × ' + money(c.kva.rate) + '/kVA/day', qty: days, unit: 'days', rate: +c.kva.daily });
+  (c.boxes || []).forEach(function (bx) {
+    var bs = bx.date > from ? bx.date : from, bd = Math.max(0, diffDays(bs, to)); if (first && bs === from) bd = Math.max(1, bd);
+    if (!bx.connBilled) lines.push({ desc: 'Additional box connection – ' + bx.name, qty: 1, unit: '', rate: +bx.connCharge || 0 });
+    if (bd > 0) lines.push({ desc: 'Additional box rent – ' + bx.name, qty: bd, unit: 'days', rate: +bx.dailyRent || 0 });
+  });
   if (+c.excessLength > 0 && days > 0) lines.push({ desc: 'Excess cable – ' + c.excessLength + ' m × ' + c.cableSize + ' @ ' + money(c.cableRate) + '/m/day', qty: days, unit: 'days', rate: r2(c.excessLength * c.cableRate) });
   (app.damages || []).filter(function (d) { return !d.billed; }).forEach(function (d) { lines.push({ desc: 'Damage – ' + d.item + (d.note ? ' (' + d.note + ')' : ''), qty: d.qty, unit: 'pcs', rate: d.unitCost, damage: true }); });
   (app.addServices || []).filter(function (x) { return !x.billed; }).forEach(function (x) { lines.push({ desc: 'Additional service – ' + x.name, qty: x.qty, unit: x.unit || 'pcs', rate: x.rate, service: true }); });
@@ -461,7 +467,7 @@ function computeBill(app, to, readingTo, isFinal) {
   if (hasR) { units = Math.max(0, r2(+readingTo - rFrom)); en = energyCalc(units, app.tariffId, Math.max(1, days)); }
   lines.forEach(function (l) { l.amount = r2(l.qty * l.rate); });
   if (en) en.lines.forEach(function (l) { lines.push(l); });
-  if (isFinal) lines.push({ desc: 'Disconnection charge', qty: 1, unit: '', rate: +c.discCharge || 0, amount: r2(+c.discCharge || 0) });
+  if (isFinal) { lines.push({ desc: 'Disconnection charge', qty: 1, unit: '', rate: +c.discCharge || 0, amount: r2(+c.discCharge || 0) }); (c.boxes || []).forEach(function (bx) { lines.push({ desc: 'Disconnection charge – box ' + bx.name, qty: 1, unit: '', rate: +bx.discCharge || 0, amount: r2(+bx.discCharge || 0) }); }); }
   var subtotal = sum(lines, function (l) { return l.amount; }), gst = r2(subtotal * (+st.gstPct || 0) / 100);
   return { from: from, to: to, days: days, lines: lines, subtotal: subtotal, gstPct: +st.gstPct || 0, gst: gst, total: r2(subtotal + gst), energyTotal: en ? en.total : 0, readingFrom: rFrom, readingTo: hasR ? +readingTo : null, units: units, tariffId: app.tariffId, tariffName: getTariff(app.tariffId).name };
 }
@@ -502,6 +508,7 @@ function getAlerts() {
       else if (a.reqConnDate === t) out.push({ lv: 'info', title: 'Connection scheduled today', text: who, app: a.id, act: 'connect' });
     }
     if (['Submitted', 'Pending Connection'].indexOf(a.status) >= 0 && a.deposit && a.deposit.status === 'Pending') out.push({ lv: 'warn', title: 'Deposit not collected', text: who + ' — ' + money(a.deposit.amount) + ' required before connection', app: a.id, act: 'deposit' });
+    if (a.status === 'Connected' && topupDue(a) > 0) out.push({ lv: 'warn', title: 'Additional box deposit not collected', text: who + ' — ' + money(topupDue(a)) + ' for ' + (a.depositTopups || []).filter(function (x) { return x.status === 'Pending'; }).map(function (x) { return x.boxName; }).join(', '), app: a.id, act: 'deposit' });
     if (['Submitted', 'Pending Connection'].indexOf(a.status) >= 0 && a.requiresSurvey) {
       var sv = a.survey ? a.survey.status : '';
       if (!sv || sv === 'Draft') out.push({ lv: 'info', title: 'Site survey required', text: who + ' — Technical Team to survey before connection', app: a.id, act: 'survey' });
@@ -556,7 +563,7 @@ function navCounts() {
   var t = today();
   return {
     technical: S.apps.filter(function (a) { return (a.status === 'Pending Connection' && a.reqConnDate <= t) || (a.status === 'Connected' && a.disconnection && a.disconnection.scheduledDate <= t); }).length + S.apps.filter(surveyNeedsTech).length,
-    applications: S.apps.filter(function (a) { return a.survey && a.survey.status === 'With Applications'; }).length + S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0; }).length,
+    applications: S.apps.filter(function (a) { return a.survey && a.survey.status === 'With Applications'; }).length + S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0; }).length + S.apps.filter(function (a) { return a.status === 'Connected' && topupDue(a) > 0; }).length,
     billing: S.readings.filter(function (r) { return r.status === 'Open'; }).length,
     payments: S.bills.filter(function (b) { return b.status === 'Unpaid'; }).length,
     refunds: S.refunds.filter(function (r) { return r.status === 'Draft' || r.status === 'Returned'; }).length,
@@ -597,14 +604,14 @@ function depositBadge(d) {
 /* ---------- DASHBOARD ---------- */
 function viewDashboard() {
   var t = today(), al = getAlerts();
-  var av = S.boards.filter(function (b) { return b.status === 'Available' && !boardInUse(b.id); });
+  var av = availableBoards();
   var conn = S.apps.filter(function (a) { return a.status === 'Connected'; });
   var pend = S.apps.filter(function (a) { return a.status === 'Pending Connection'; });
   var unpaid = S.bills.filter(function (b) { return b.status === 'Unpaid'; });
   var rr = S.readings.filter(function (r) { return r.status === 'Open'; }).length;
   var refs = S.refunds.filter(function (r) { return ['Paid', 'Rejected'].indexOf(r.status) < 0; });
   var k = '<div class="kpis">' +
-    kpi('Boards available', av.length + ' <span class="muted" style="font-size:14px">/ ' + S.boards.length + '</span>', 'ok', 'boards') +
+    kpi('Boards available', av.length + ' <span class="muted" style="font-size:14px">/ ' + mainBoards().length + '</span>', 'ok', 'boards') +
     kpi('Active connections', conn.length, '', 'technical') +
     kpi('Pending connection', pend.length, pend.length ? 'warn' : '', 'technical') +
     kpi('Reading requests open', rr, rr ? 'bad' : '', 'billing') +
@@ -665,7 +672,7 @@ function renderAppsTable() {
   var el = $('#apps-table'); if (!el) return;
   var q = UI.appQ.toLowerCase();
   var list = S.apps.filter(function (a) {
-    if (UI.appStatus === '__survey') { if (!(a.survey && a.survey.status === 'With Applications')) return false; } else if (UI.appStatus === '__deposit') { if (!(a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0)) return false; } else if (UI.appStatus && a.status !== UI.appStatus) return false;
+    if (UI.appStatus === '__survey') { if (!(a.survey && a.survey.status === 'With Applications')) return false; } else if (UI.appStatus === '__deposit') { if (!((a.deposit && a.deposit.status === 'Pending' && ['Submitted', 'Pending Connection'].indexOf(a.status) >= 0) || (a.status === 'Connected' && topupDue(a) > 0))) return false; } else if (UI.appStatus && a.status !== UI.appStatus) return false;
     return !q || [a.appNo, a.customer.name, a.customer.idNo, a.customer.phone, islandName(a.location), a.location.atoll, a.location.address, a.connection && a.connection.boardName].join(' ').toLowerCase().indexOf(q) >= 0;
   }).sort(function (x, y) { return (y.createdAt || 0) - (x.createdAt || 0); });
   if (!list.length) { el.innerHTML = '<div class="empty">No applications found</div>'; return; }
@@ -943,6 +950,7 @@ function viewApp(id) {
   if (mApp) { /* Applications module: entry, deposit collection, survey quotation */
     if (open || a.status === 'Connected') acts.push('<button class="btn" ' + oc('editApplication', a.id) + '>Edit</button>');
     if (a.status === 'Connected') acts.push('<button class="btn" ' + oc('rescheduleModal', a.id) + '>Reschedule disconnection</button>');
+    if (a.status === 'Connected' && topupDue(a) > 0) acts.push('<button class="btn pri" ' + oc('topupPaymentModal', a.id) + '>Collect additional deposit</button>');
     if (open) acts.push('<button class="btn bad" ' + oc('cancelApp', a.id) + '>Cancel application</button>');
     if (a.deposit.status === 'Pending' && open) acts.push('<button class="btn pri" ' + oc('depositPaymentModal', a.id) + '>Collect deposit</button>');
     if (open && a.survey && ['With Applications', 'Rejected'].indexOf(a.survey.status) >= 0) acts.push('<button class="btn pri" ' + oc('quoteModal', a.id) + '>Create quotation</button>');
@@ -954,6 +962,7 @@ function viewApp(id) {
     if (open && surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
     if (a.status === 'Pending Connection') acts.push('<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
     if (a.status === 'Connected') {
+      acts.push('<button class="btn" ' + oc('attachBoxModal', a.id) + '>＋ Additional box</button>');
       acts.push('<button class="btn" ' + oc('servicesModal', a.id) + '>＋ Additional services</button>');
       acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
       var ni0 = noticeInfo(a); if (ni0) acts.push('<button class="btn' + (ni0.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Disconnection notice' + (ni0.sent ? ' ✓' : '') + '</button>');
@@ -969,7 +978,7 @@ function viewApp(id) {
     '<div class="sec"><h3>Location, tariff &amp; contact</h3><dl class="kv"><dt>Installation Premises</dt><dd>' + esc(a.location.address) + '</dd><dt>Island</dt><dd>' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</dd><dt>Phase</dt><dd>' + a.location.phase + ' phase</dd><dt>Tariff category</dt><dd><b>' + esc(getTariff(a.tariffId).name) + '</b></dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + (a.contact.email ? '<br>' + esc(a.contact.email) : '') + '</dd>' + (a.location.landmark ? '<dt>Landmark</dt><dd>' + esc(a.location.landmark) + '</dd>' : '') + '</dl></div>' +
     '<div class="sec"><h3>Requested dates</h3><dl class="kv"><dt>Connection</dt><dd>' + fmtDate(a.reqConnDate) + '</dd><dt>Disconnection</dt><dd>' + fmtDate(a.reqDiscDate) + '</dd><dt>Duration</dt><dd>' + (a.reqConnDate && a.reqDiscDate ? diffDays(a.reqConnDate, a.reqDiscDate) + ' days' : '—') + '</dd></dl></div>' +
     '<div class="sec"><h3>Deposit ' + depositBadge(a.deposit) + '</h3><dl class="kv"><dt>Amount</dt><dd>' + (a.deposit.required ? money(a.deposit.amount) : '—') + '</dd><dt>Receipt</dt><dd>' + esc(a.deposit.receiptNo || '—') + '</dd>' + (a.deposit.adjusted ? '<dt>Adjusted to bills</dt><dd>' + money(a.deposit.adjusted) + '</dd>' : '') + (a.deposit.required && a.deposit.status !== 'Pending' ? '<dt>Balance</dt><dd>' + money(a.deposit.balance) + '</dd>' : '') + '</dl></div></div>' +
-    '<div class="sec"><h3>Documents</h3>' + docs + '</div>' + surveyHtml(a) + servicesHtml(a) + damageHtml(a) + billsH + paysH + refH + (a.remarks ? '<div class="sec"><h3>Remarks</h3>' + esc(a.remarks) + '</div>' : '') +
+    '<div class="sec"><h3>Documents</h3>' + docs + '</div>' + surveyHtml(a) + connExtrasHtml(a) + servicesHtml(a) + damageHtml(a) + billsH + paysH + refH + (a.remarks ? '<div class="sec"><h3>Remarks</h3>' + esc(a.remarks) + '</div>' : '') +
     '<div class="sec"><h3>Activity</h3>' + (log || '<span class="muted">—</span>') + '</div>';
   openModal(esc(a.appNo) + ' · ' + esc(a.customer.name), body, { wide: true, foot: acts.join('') });
 }
@@ -1009,11 +1018,17 @@ async function savePayment() {
   if (!C.date || C.date > today()) return M('#p-err').textContent = 'Invalid payment date.';
   M('#p-save').disabled = true;
   var a = clone(getApp(C.appId)), items = [];
-  var p = { id: uid(), receiptNo: nextNo('RC', S.payments, 'receiptNo'), type: C.kind, appId: a.id, appNo: a.appNo, customer: a.customer.name, amount: +C.amount, method: C.method, ref: C.ref, date: C.date, remarks: C.remarks, receivedBy: officer() };
+  var p = { id: uid(), receiptNo: nextNo('RC', S.payments, 'receiptNo'), type: C.kind === 'Topup' ? 'Deposit' : C.kind, appId: a.id, appNo: a.appNo, customer: a.customer.name, amount: +C.amount, method: C.method, ref: C.ref, date: C.date, remarks: C.remarks, receivedBy: officer() };
   if (C.kind === 'Deposit') {
     if (a.deposit.status !== 'Pending') { toast('Deposit already collected', true); return closeModal(); }
     a.deposit.status = 'Held'; a.deposit.receiptNo = p.receiptNo; a.deposit.paid = +C.amount; a.deposit.balance = +C.amount; a.deposit.paidDate = C.date;
     logEntry(a, 'Deposit ' + money(C.amount) + ' collected — receipt ' + p.receiptNo + ' (' + C.method + ')');
+  } else if (C.kind === 'Topup') {
+    var pendT = (a.depositTopups || []).filter(function (x) { return x.status === 'Pending'; }); if (!pendT.length) { toast('No additional deposit pending', true); return closeModal(); }
+    var totT = sum(pendT, function (x) { return x.amount; });
+    a.deposit.amount = r2((+a.deposit.amount || 0) + totT); a.deposit.paid = r2((+a.deposit.paid || 0) + totT); a.deposit.balance = r2((+a.deposit.balance || 0) + totT);
+    pendT.forEach(function (x) { x.status = 'Collected'; x.receiptNo = p.receiptNo; x.date = C.date; });
+    logEntry(a, 'Additional deposit ' + money(C.amount) + ' (' + pendT.map(function (x) { return x.boxName; }).join(', ') + ') collected — receipt ' + p.receiptNo + ' (' + C.method + ')');
   } else {
     var b = clone(getBill(C.billId)); if (b.status !== 'Unpaid') { toast('Bill is already ' + b.status, true); return closeModal(); }
     b.status = 'Paid'; b.paidAt = Date.now(); b.receiptNo = p.receiptNo; p.billId = b.id; p.billNo = b.billNo; p.accountNo = b.accountNo || '';
@@ -1069,7 +1084,7 @@ function viewTechnical() {
       var flag = sd < t ? '<span class="badge b-bad">Overdue</span>' : sd === t ? '<span class="badge b-info">Today</span>' : '';
       var dflag = dc > S.settings.maxDays ? ' <span class="badge b-bad">Over max</span>' : openReading(a.id) ? ' <span class="badge b-warn">With Billing</span>' : '';
       var ni = noticeInfo(a), nflag = ni ? (ni.sent ? ' <span class="badge b-ok" title="Notice sent ' + fmtDT(ni.sent.at) + '">Notice sent</span>' : ni.due ? ' <span class="badge b-warn">Notice due</span>' : '') : '';
-      return '<tr><td><b>' + esc(a.connection.boardName) + '</b><div class="hint">' + a.connection.phase + ' · ' + esc(a.connection.meterNo) + '</div></td><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + fmtDate(a.connection.date) + '</td><td>' + dc + dflag + '</td><td>' + fmtDate(sd) + ' ' + flag + nflag + dmgFlag(a) + svcFlag(a) + '</td><td class="right" style="white-space:nowrap">' + (ni ? '<button class="btn sm' + (ni.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Notice</button> ' : '') + '<button class="btn sm" ' + oc('servicesModal', a.id) + '>＋ Services</button> <button class="btn sm" ' + oc('damageModal', a.id) + '>⚠ Damage</button> <button class="btn sm warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button></td></tr>';
+      return '<tr><td><b>' + esc(a.connection.boardName) + '</b><div class="hint">' + a.connection.phase + ' · ' + esc(a.connection.meterNo) + '</div></td><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + fmtDate(a.connection.date) + '</td><td>' + dc + dflag + '</td><td>' + fmtDate(sd) + ' ' + flag + nflag + dmgFlag(a) + svcFlag(a) + '</td><td class="right" style="white-space:nowrap">' + (ni ? '<button class="btn sm' + (ni.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Notice</button> ' : '') + '<button class="btn sm" ' + oc('attachBoxModal', a.id) + '>＋ Box</button> <button class="btn sm" ' + oc('servicesModal', a.id) + '>＋ Services</button> <button class="btn sm" ' + oc('damageModal', a.id) + '>⚠ Damage</button> <button class="btn sm warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button></td></tr>';
     }).join('') + '</tbody></table></div>' : '<div class="card empty">No boards connected</div>';
   } else if (UI.techTab === 'survey') h += techSurveyHtml();
   else if (UI.techTab === 'services') h += techServicesHtml();
@@ -1114,15 +1129,15 @@ function techDoneHtml() {
 function refreshDone(keepFocus) { var w = $('#done-wrap'); if (!w) return; var pos = keepFocus ? $('#done-wrap .toolbar input').selectionStart : null; w.innerHTML = techDoneHtml(); if (keepFocus) { var i = $('#done-wrap .toolbar input'); i.focus(); i.setSelectionRange(pos, pos); } }
 
 /* ----- Connect ----- */
-function availableBoards() { return S.boards.filter(function (b) { return b.status === 'Available' && !boardInUse(b.id); }); }
+function availableBoards() { return S.boards.filter(function (b) { return b.kind !== 'box' && b.status === 'Available' && !boardInUse(b.id); }); }
 function connectModal(appId) {
   var a = getApp(appId); if (!a) return;
   if (a.status !== 'Pending Connection') return toast('This application is not waiting for connection', true);
   if (a.deposit.status === 'Pending') return toast('Deposit must be collected in the Applications module before connection', true);
   if (a.requiresSurvey && !surveyOk(a)) return toast('Site survey must be completed and the quotation accepted before connection (' + (a.survey ? a.survey.status : 'survey not done') + ')', true);
   var t = today();
-  C = { appId: appId, boardId: '', date: a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t, reading: '', cableLength: '', cableId: '', discDate: a.reqDiscDate, technician: officer(), remarks: '', svc: [] };
-  var boards = availableBoards(), busy = S.boards.filter(function (b) { return boardInUse(b.id); });
+  C = { appId: appId, boardId: '', date: a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t, reading: '', cableLength: '', cableId: '', discDate: a.reqDiscDate, technician: officer(), remarks: '', svc: [], boxIds: [], kvaOn: false, kva: '', kvaRate: '', _after: 'updateConnCalc' };
+  var boards = availableBoards(), busy = S.boards.filter(function (b) { return b.kind !== 'box' && boardInUse(b.id); });
   var match = boards.filter(function (b) { return b.phase === a.location.phase; }), other = boards.filter(function (b) { return b.phase !== a.location.phase; });
   var opt = function (b) { return '<option value="' + b.id + '">' + esc(b.name) + ' · ' + b.phase + ' phase · Meter ' + esc(b.meterNo) + ' · ' + money(b.dailyRent) + '/day</option>'; };
   var sel = '<select data-k="boardId"><option value="">— Select available board —</option>' + (match.length ? '<optgroup label="' + a.location.phase + ' phase (requested)">' + match.map(opt).join('') + '</optgroup>' : '') + (other.length ? '<optgroup label="Other phase">' + other.map(opt).join('') + '</optgroup>' : '') +
@@ -1134,10 +1149,10 @@ function connectModal(appId) {
     fld('Cable length used (m)', 'cableLength', { type: 'number', req: 1, min: 0, step: 'any', hint: 'Free: ' + S.settings.freeSingle + ' m single phase / ' + S.settings.freeThree + ' m three phase' }) +
     '<div class="field"><label>Cable size (for excess length)</label><select data-k="cableId" id="c-cable"></select><div class="hint" id="c-cable-hint"></div></div>' +
     fld('Scheduled disconnection date', 'discDate', { type: 'date', req: 1 }) + fld('Technician', 'technician', { req: 1 }) +
-    fld('Remarks', 'remarks', { area: 1, cls: 'span2' }) + '</div><h3 class="mt">Additional services &amp; items <span class="hint">(optional — provided during the connection)</span></h3><div id="xs-svc"></div><h3 class="mt">Estimated charges</h3><div class="calc" id="c-calc"></div><div id="c-err" class="err" style="margin-top:8px"></div>';
+    fld('Remarks', 'remarks', { area: 1, cls: 'span2' }) + '</div><h3 class="mt">kVA daily rent <span class="hint">(optional)</span></h3><div id="c-kva"></div><h3 class="mt">Additional boxes under this board <span class="hint">(optional — no meter, billed with this connection)</span></h3><div id="c-boxes"></div><h3 class="mt">Additional services &amp; items <span class="hint">(optional — provided during the connection)</span></h3><div id="xs-svc"></div><h3 class="mt">Estimated charges</h3><div class="calc" id="c-calc"></div><div id="c-err" class="err" style="margin-top:8px"></div>';
   openModal('Connect temp board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="c-save" onclick="saveConnect()">Confirm connection</button>' });
-  bindInputs(topModal(), C, function (k) { if (k === 'boardId') { var b = getBoard(C.boardId); C.reading = b ? b.reading : ''; M('[data-k="reading"]').value = C.reading; C.cableId = ''; fillCables(); } updateConnCalc(); });
-  fillCables(); xsRender('svc', 'updateConnCalc');
+  bindInputs(topModal(), C, function (k) { if (k === 'boardId') { var b = getBoard(C.boardId); C.reading = b ? b.reading : ''; M('[data-k="reading"]').value = C.reading; C.cableId = ''; fillCables(); C.kvaOn = !!(b && kvaOn(b)); C.kva = b && b.kva ? b.kva : ''; C.kvaRate = b && b.kvaRate !== undefined ? b.kvaRate : ''; kvaRender(); boxesRender(b); } updateConnCalc(); });
+  fillCables(); kvaRender(); boxesRender(null); xsRender('svc', 'updateConnCalc');
 }
 function fillCables() {
   var b = getBoard(C.boardId), sel = M('#c-cable'); if (!sel) return;
@@ -1156,14 +1171,19 @@ function updateConnCalc() {
   M('#c-cable-hint').innerHTML = s.excess > 0 ? '<b style="color:var(--warn)">Excess ' + s.excess + ' m</b> over the free ' + s.free + ' m' : 'Within free ' + s.free + ' m — no cable charge';
   var lines = [{ desc: 'Connection charge', qty: 1, rate: +s.b.connCharge }, { desc: 'Board rent', qty: s.days, unit: 'days', rate: +s.b.dailyRent }];
   if (s.excess > 0) lines.push({ desc: 'Excess cable ' + s.excess + ' m' + (s.cab ? ' × ' + s.cab.size + ' @ ' + money(s.cab.rate) + '/m/day' : ' (select cable size)'), qty: s.days, unit: 'days', rate: s.cab ? r2(s.excess * s.cab.rate) : 0 });
+  if (C.kvaOn && +C.kva > 0) lines.push({ desc: 'kVA rent – ' + C.kva + ' kVA × ' + money(+C.kvaRate || 0) + '/kVA/day', qty: s.days, unit: 'days', rate: r2(+C.kva * (+C.kvaRate || 0)) });
+  var bxs = selBoxes(s.b); bxs.forEach(function (x) { lines.push({ desc: 'Additional box connection – ' + x.box.name, qty: 1, rate: x.t.connCharge }); lines.push({ desc: 'Additional box rent – ' + x.box.name, qty: s.days, unit: 'days', rate: x.t.dailyRent }); });
   (C.svc || []).filter(function (x) { return String(x.name || '').trim() && +x.qty > 0 && x.rate !== '' && !isNaN(x.rate); }).forEach(function (x) { lines.push({ desc: 'Additional service – ' + x.name, qty: +x.qty, unit: x.unit || 'pcs', rate: +x.rate }); });
   lines.push({ desc: 'Disconnection charge', qty: 1, rate: +s.b.discCharge });
+  bxs.forEach(function (x) { lines.push({ desc: 'Additional box disconnection – ' + x.box.name, qty: 1, rate: x.t.discCharge }); });
   lines.forEach(function (l) { l.amount = r2(l.qty * l.rate); });
+  var xdep = s.a.deposit.required ? sum(bxs, function (x) { return x.t.deposit; }) : 0;
   var tot = sum(lines, function (l) { return l.amount; }), dd = diffDays(C.date, C.discDate), note;
   if (dd <= 0) note = '<div class="pill-note bad">Disconnection date must be after the connection date.</div>';
   else if (dd > st.maxDays) note = '<div class="pill-note bad">Planned ' + dd + ' days exceeds the ' + st.maxDays + '-day maximum. Latest allowed: ' + fmtDate(addDays(C.date, +st.maxDays)) + '.</div>';
   else if (dd > st.billAlertDays) note = '<div class="pill-note">Planned ' + dd + ' days — after ' + st.billAlertDays + ' days details go to the Billing team for meter reading &amp; interim bill.</div>';
   else note = '<div class="pill-note info">Planned ' + dd + ' days — bill will be created on disconnection.</div>';
+  if (xdep > 0) note += '<div class="pill-note">Boxes need an additional deposit of <b>' + money(xdep) + '</b> — collected by the Applications team after connection.</div>';
   el.innerHTML = '<div class="hint" style="margin-bottom:4px">Fixed charges for ' + s.days + ' planned days. Electricity is billed on actual usage at the ' + esc(getTariff(s.a.tariffId).name) + ' tariff.</div>' + calcLinesHtml({ lines: lines, total: tot }) + note;
   C._estimate = tot;
 }
@@ -1178,11 +1198,17 @@ async function saveConnect() {
   if (dd > +st.maxDays) return err.textContent = 'Maximum connection period is ' + st.maxDays + ' days.';
   if (!String(C.technician || '').trim()) return err.textContent = 'Enter technician name.';
   var svcRows = xsClean(C.svc, C.date, 'At connection'); if (typeof svcRows === 'string') return err.textContent = svcRows;
+  if (C.kvaOn && !(+C.kva > 0)) return err.textContent = 'Enter the kVA capacity, or untick kVA rent.';
+  var boxRecs = [], boxDocs = [];
+  for (var bi = 0; bi < (C.boxIds || []).length; bi++) { var bxd = getBoard(C.boxIds[bi]); if (!bxd || bxd.kind !== 'box' || bxd.status !== 'Available' || boardInUse(bxd.id)) return err.textContent = (bxd ? bxd.name : 'Box') + ' is not available.'; boxRecs.push(boxRecord(bxd, s.b, C.date)); var bdoc = clone(bxd); bdoc.status = 'Connected'; bdoc.currentAppId = C.appId; boxDocs.push(bdoc); }
   if (boardInUse(s.b.id) || s.b.status !== 'Available') return err.textContent = s.b.name + ' is in use — it must be disconnected before it can be connected again.';
   M('#c-save').disabled = true;
   var a = clone(s.a);
   a.connection = { boardId: s.b.id, boardName: s.b.name, meterNo: s.b.meterNo, phase: s.b.phase, date: C.date, reading: +s.b.reading, cableLength: s.len, freeLength: s.free, excessLength: s.excess, cableId: s.cab ? s.cab.id : '', cableSize: s.cab && s.excess > 0 ? s.cab.size : '', cableRate: s.cab && s.excess > 0 ? +s.cab.rate : 0, connCharge: +s.b.connCharge, discCharge: +s.b.discCharge, dailyRent: +s.b.dailyRent, technician: C.technician, remarks: C.remarks, plannedDays: dd, estimate: C._estimate, at: Date.now() };
   a.disconnection = { scheduledDate: C.discDate }; a.billedUpTo = ''; a.status = 'Connected';
+  a.connection.kva = C.kvaOn && +C.kva > 0 ? { kva: +C.kva, rate: +C.kvaRate || 0, daily: r2(+C.kva * (+C.kvaRate || 0)) } : null;
+  a.connection.boxes = boxRecs;
+  if (a.deposit.required) { var tps = boxRecs.filter(function (x) { return x.deposit > 0; }); if (tps.length) a.depositTopups = (a.depositTopups || []).concat(tps.map(function (x) { return { id: uid(), boxId: x.id, boxName: x.name, amount: x.deposit, status: 'Pending' }; })); }
   if (svcRows.length) { a.addServices = (a.addServices || []).concat(svcRows); }
   try {
     if (MODE === 'firebase') {
@@ -1203,7 +1229,8 @@ async function saveConnect() {
       b.status = 'Connected'; b.currentAppId = a.id;
       await saveMany([['boards', b], ['apps', a]]);
     }
-    closeModal(); toast(s.b.name + ' connected');
+    if (boxDocs.length) await saveMany(boxDocs.map(function (d) { return ['boards', d]; }));
+    closeModal(); toast(s.b.name + ' connected' + (boxRecs.length ? ' with ' + boxRecs.length + ' additional box(es)' : ''));
   } catch (e) { console.error(e); err.textContent = e.message; M('#c-save').disabled = false; }
 }
 function rescheduleModal(id) {
@@ -1284,6 +1311,7 @@ async function saveDisconnect() {
   items.forEach(function (it) { if (it[0] === 'bills') upsertLocal('bills', clone(it[1])); });
   maybeClose(a);
   items.push(['apps', a]); if (getBoard(b.id)) items.push(['boards', b]);
+  ((a.connection && a.connection.boxes) || []).forEach(function (x) { var bd = getBoard(x.id); if (bd) { bd = clone(bd); bd.status = 'Available'; bd.currentAppId = ''; items.push(['boards', bd]); } });
   try { await saveMany(items); closeModal(); toast('Disconnected — final bill ' + finalNo + ' created'); viewBill(rec.id); }
   catch (e) { M('#d-save').disabled = false; }
 }
@@ -1800,9 +1828,90 @@ function techServicesHtml() {
     }).join('') + '</tbody></table></div>' : '<div class="card empty">No additional services recorded yet</div>');
 }
 
+/* ---------- ADDITIONAL BOXES (no meter, under a main board) & kVA RENT ---------- */
+function mainBoards() { return S.boards.filter(function (b) { return b.kind !== 'box'; }); }
+function boxBoards() { return S.boards.filter(function (b) { return b.kind === 'box'; }); }
+function availableBoxes() { return S.boards.filter(function (b) { return b.kind === 'box' && b.status === 'Available' && !boardInUse(b.id); }); }
+function kvaOn(b) { return b.kind !== 'box' && b.kvaEnabled === 'Yes' && +b.kva > 0; }
+function bcell(b, k) { return b.kind === 'box' && b.sameAsMain !== 'No' ? '<span class="muted">as main</span>' : money(b[k]); }
+/* charges of a box: same as the main board it is connected under, or its own custom charges */
+function boxTerms(box, main) {
+  if (box.sameAsMain !== 'No') return { connCharge: +main.connCharge || 0, discCharge: +main.discCharge || 0, dailyRent: +main.dailyRent || 0, deposit: depositFor(main.phase) };
+  return { connCharge: +box.connCharge || 0, discCharge: +box.discCharge || 0, dailyRent: +box.dailyRent || 0, deposit: +box.deposit || 0 };
+}
+function selBoxes(main) { return (C.boxIds || []).map(function (id) { return getBoard(id); }).filter(function (b) { return b && b.kind === 'box'; }).map(function (b) { return { box: b, t: boxTerms(b, main) }; }); }
+function boxRecord(box, main, date) { var t = boxTerms(box, main); return { id: box.id, name: box.name, date: date, connCharge: t.connCharge, discCharge: t.discCharge, dailyRent: t.dailyRent, deposit: t.deposit, same: box.sameAsMain !== 'No', connBilled: false }; }
+function boxesRender(main) {
+  var el = M('#c-boxes'); if (!el) return; var list = availableBoxes();
+  if (!list.length) { el.innerHTML = '<div class="hint">No additional boxes available. Configure them in Temp Boards → Board type “Additional box”.</div>'; return; }
+  el.innerHTML = list.map(function (bx) {
+    var t = main ? boxTerms(bx, main) : null;
+    return '<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" style="width:auto" ' + (C.boxIds.indexOf(bx.id) >= 0 ? 'checked' : '') + ' onchange="toggleBox(\'' + bx.id + '\',this.checked)"> <b>' + esc(bx.name) + '</b> <span class="muted">' + (t ? 'connection ' + money(t.connCharge) + ' · rent ' + money(t.dailyRent) + '/day · disconnection ' + money(t.discCharge) + ' · deposit ' + money(t.deposit) : (bx.sameAsMain !== 'No' ? 'same charges & deposit as the main board' : 'custom charges')) + '</span></label>';
+  }).join('');
+}
+function toggleBox(id, on) { var i = C.boxIds.indexOf(id); if (on && i < 0) C.boxIds.push(id); if (!on && i >= 0) C.boxIds.splice(i, 1); var f = window[C._after || 'updateConnCalc']; if (typeof f === 'function') f(); }
+function kvaRender() {
+  var el = M('#c-kva'); if (!el) return; var b = getBoard(C.boardId);
+  if (!b) { el.innerHTML = '<div class="hint">Select a board.</div>'; return; }
+  el.innerHTML = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" ' + (C.kvaOn ? 'checked' : '') + ' onchange="C.kvaOn=this.checked;kvaRender();updateConnCalc()"> Apply kVA daily rent for this connection <span class="muted">(special cases)</span></label>' +
+    (C.kvaOn ? '<div class="grid g3 mt"><div class="field"><label>Capacity (kVA)</label><input type="number" min="0" step="any" value="' + esc(C.kva) + '" oninput="C.kva=this.value===\'\'?\'\':+this.value;updateConnCalc()" onchange="kvaRender()"></div><div class="field"><label>Rate per kVA per day</label><input type="number" min="0" step="0.01" value="' + esc(C.kvaRate) + '" oninput="C.kvaRate=this.value===\'\'?\'\':+this.value;updateConnCalc()" onchange="kvaRender()"></div><div class="field"><label>kVA rent per day</label><input readonly value="' + money(r2((+C.kva || 0) * (+C.kvaRate || 0))) + '"></div></div>' : '');
+}
+
+/* attach additional boxes to a connected application */
+function attachBoxModal(id) {
+  var a = getApp(id); if (!a) return;
+  if (a.status !== 'Connected') return toast('Boxes can be added while the board is connected', true);
+  C = { appId: id, date: today(), technician: officer() || '', boxIds: [], _after: 'boxCalc' };
+  var body = '<div class="sec" style="margin-bottom:12px"><dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>Main board</dt><dd>' + esc(a.connection.boardName) + ' · ' + esc(a.connection.meterNo) + ' · ' + a.connection.phase + ' phase</dd><dt>Boxes already attached</dt><dd>' + ((a.connection.boxes || []).map(function (x) { return esc(x.name); }).join(', ') || '—') + '</dd></dl></div>' +
+    '<div class="grid g2">' + fld('Date connected', 'date', { type: 'date', req: 1, min: a.connection.date, max: today() }) + fld('Technician', 'technician', { req: 1 }) + '</div><h3 class="mt">Select box(es)</h3><div id="c-boxes"></div><div class="calc mt" id="box-calc"></div><div id="box-err" class="err mt"></div>';
+  openModal('Additional box · ' + esc(a.appNo), body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="box-save" onclick="saveBoxes()">Connect box(es)</button>' });
+  bindInputs(topModal(), C); boxesRender(a.connection); boxCalc();
+}
+function boxCalc() {
+  var a = getApp(C.appId), el = M('#box-calc'); if (!a || !el) return; var sel = selBoxes(a.connection);
+  if (!sel.length) { el.innerHTML = '<span class="muted">Select a box to see charges.</span>'; return; }
+  var lines = []; sel.forEach(function (x) { lines.push({ desc: 'Additional box connection – ' + x.box.name, qty: 1, rate: x.t.connCharge }); lines.push({ desc: 'Additional box rent – ' + x.box.name + ' (from connection date, billed daily)', qty: 1, rate: x.t.dailyRent }); });
+  lines.forEach(function (l) { l.amount = r2(l.qty * l.rate); });
+  var dep = a.deposit.required ? sum(sel, function (x) { return x.t.deposit; }) : 0;
+  el.innerHTML = calcLinesHtml({ lines: lines, total: sum(lines, function (l) { return l.amount; }) }).replace('Bill total', 'Initial charges (rent billed per day)') + '<div class="pill-note' + (dep > 0 ? '' : ' info') + '">' + (dep > 0 ? 'Additional deposit of <b>' + money(dep) + '</b> will be collected by the Applications team. Disconnection charge is billed on final disconnection.' : 'No additional deposit (customer has a permanent meter). Disconnection charge is billed on final disconnection.') + '</div>';
+}
+async function saveBoxes() {
+  var err = M('#box-err'), a0 = getApp(C.appId);
+  if (!a0 || a0.status !== 'Connected') return err.textContent = 'Board is no longer connected.';
+  if (!C.date) return err.textContent = 'Enter the date.'; if (!String(C.technician || '').trim()) return err.textContent = 'Enter technician name.';
+  if (!C.boxIds.length) return err.textContent = 'Select at least one box.';
+  var a = clone(a0), recs = [], docs = [];
+  for (var i = 0; i < C.boxIds.length; i++) { var bx = getBoard(C.boxIds[i]); if (!bx || bx.kind !== 'box' || bx.status !== 'Available' || boardInUse(bx.id)) return err.textContent = (bx ? bx.name : 'Box') + ' is not available.'; recs.push(boxRecord(bx, a.connection, C.date)); var d = clone(bx); d.status = 'Connected'; d.currentAppId = a.id; docs.push(d); }
+  a.connection.boxes = (a.connection.boxes || []).concat(recs);
+  var dep = a.deposit.required ? recs.filter(function (x) { return x.deposit > 0; }) : [];
+  if (dep.length) a.depositTopups = (a.depositTopups || []).concat(dep.map(function (x) { return { id: uid(), boxId: x.id, boxName: x.name, amount: x.deposit, status: 'Pending' }; }));
+  logEntry(a, 'Additional box connected under ' + a.connection.boardName + ': ' + recs.map(function (x) { return x.name; }).join(', ') + ' (' + C.date + ')' + (dep.length ? ' — additional deposit ' + money(sum(dep, function (x) { return x.deposit; })) + ' to be collected' : ''));
+  M('#box-save').disabled = true;
+  try { await saveMany([['apps', a]].concat(docs.map(function (d) { return ['boards', d]; }))); closeModal(); toast(recs.length + ' box(es) connected' + (dep.length ? ' — additional deposit pending (Applications)' : '')); } catch (e) { M('#box-save').disabled = false; }
+}
+
+/* additional deposit for boxes — collected in the Applications module */
+function topupDue(a) { return r2(sum((a.depositTopups || []).filter(function (x) { return x.status === 'Pending'; }), function (x) { return x.amount; })); }
+function topupPaymentModal(appId) {
+  var a = getApp(appId), due = topupDue(a); if (!a || !(due > 0)) return toast('No additional deposit pending', true);
+  C = { kind: 'Topup', appId: appId, amount: due, method: 'Cash', ref: '', date: today(), remarks: 'Additional deposit — boxes' };
+  payModal('Collect additional deposit', '<dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>For</dt><dd>' + (a.depositTopups || []).filter(function (x) { return x.status === 'Pending'; }).map(function (x) { return esc(x.boxName) + ' ' + money(x.amount); }).join(', ') + '</dd><dt>Deposit already held</dt><dd>' + money(a.deposit.balance) + '</dd><dt>Amount due</dt><dd><b>' + money(due) + '</b></dd></dl>');
+}
+function connExtrasHtml(a) {
+  var c = a.connection; if (!c) return ''; var bx = c.boxes || [], tp = a.depositTopups || [], h = '';
+  if (c.kva) h += '<dt>kVA rent</dt><dd>' + c.kva.kva + ' kVA × ' + money(c.kva.rate) + '/kVA/day = <b>' + money(c.kva.daily) + '/day</b></dd>';
+  if (!h && !bx.length) return '';
+  var t = h ? '<dl class="kv">' + h + '</dl>' : '';
+  if (bx.length) t += '<div class="tw mt"><table><thead><tr><th>Additional box</th><th>Connected</th><th class="num">Connection</th><th class="num">Rent / day</th><th class="num">Disconnection</th><th class="num">Deposit</th><th>Deposit status</th></tr></thead><tbody>' + bx.map(function (x) {
+    var tpx = tp.find(function (y) { return y.boxId === x.id; });
+    return '<tr><td>' + esc(x.name) + (x.same ? '<div class="hint">same as main board</div>' : '') + '</td><td>' + fmtDate(x.date) + '</td><td class="num">' + money(x.connCharge) + '</td><td class="num">' + money(x.dailyRent) + '</td><td class="num">' + money(x.discCharge) + '</td><td class="num">' + money(x.deposit) + '</td><td>' + (tpx ? (tpx.status === 'Collected' ? '<span class="badge b-ok">Collected</span> ' + esc(tpx.receiptNo || '') : '<span class="badge b-warn">Pending</span>') : '—') + '</td></tr>';
+  }).join('') + '</tbody></table></div>';
+  return '<div class="sec"><h3>Board extras</h3>' + t + '</div>';
+}
+
 /* ---------- BOARD CHARGES BY PHASE ---------- */
-function phaseCharges(ph) { var c = (S.settings && S.settings.boardCharges || {})[ph] || {}; return { connCharge: c.connCharge === undefined ? '' : c.connCharge, discCharge: c.discCharge === undefined ? '' : c.discCharge, dailyRent: c.dailyRent === undefined ? '' : c.dailyRent }; }
-function applyPhaseCharges() { var c = phaseCharges(C.phase); ['connCharge', 'discCharge', 'dailyRent'].forEach(function (k) { C[k] = c[k]; var el = M('[data-k="' + k + '"]'); if (el) el.value = c[k]; }); }
+function phaseCharges(ph) { var c = (S.settings && S.settings.boardCharges || {})[ph] || {}; return { connCharge: c.connCharge === undefined ? '' : c.connCharge, discCharge: c.discCharge === undefined ? '' : c.discCharge, dailyRent: c.dailyRent === undefined ? '' : c.dailyRent, kvaRate: c.kvaRate === undefined ? '' : c.kvaRate }; }
+function applyPhaseCharges() { var c = phaseCharges(C.phase); ['connCharge', 'discCharge', 'dailyRent', 'kvaRate'].forEach(function (k) { C[k] = c[k]; var el = M('[data-k="' + k + '"]'); if (el) el.value = c[k]; }); }
 
 /* ---------- DAMAGE REPORTING (after connection, before disconnection) ---------- */
 function unbilledDmg(a) { return (a.damages || []).filter(function (d) { return !d.billed; }); }
@@ -1811,6 +1920,7 @@ function billDamages(a, billNo) {
   var n = 0, tot = 0, m = 0, st = 0;
   (a.damages || []).forEach(function (d) { if (!d.billed) { d.billed = true; d.billNo = billNo; d.billedAt = Date.now(); n++; tot += d.amount; } });
   (a.addServices || []).forEach(function (x) { if (!x.billed) { x.billed = true; x.billNo = billNo; x.billedAt = Date.now(); m++; st += x.amount; } });
+  if (a.connection && a.connection.boxes) a.connection.boxes.forEach(function (bx) { bx.connBilled = true; });
   if (n) logEntry(a, 'Damage charges ' + money(r2(tot)) + ' (' + n + ' item(s)) added to bill ' + billNo);
   if (m) logEntry(a, 'Additional services ' + money(r2(st)) + ' (' + m + ' item(s)) added to bill ' + billNo);
 }
@@ -1958,7 +2068,7 @@ async function saveChangeover() {
   if (+C.oldReading < minR) return err.textContent = 'Final reading cannot be lower than the last recorded reading (' + minR + ').';
   if (!nm) return err.textContent = 'Enter the new meter number.';
   if (nm === String(b0.meterNo).trim()) return err.textContent = 'The new meter number is the same as the current meter.';
-  if (S.boards.some(function (x) { return x.id !== b0.id && String(x.meterNo).trim() === nm; })) return err.textContent = 'This meter number is already assigned to another board.';
+  if (S.boards.some(function (x) { return x.id !== b0.id && x.kind !== 'box' && String(x.meterNo).trim() === nm; })) return err.textContent = 'This meter number is already assigned to another board.';
   if (C.newReading === '' || isNaN(C.newReading) || +C.newReading < 0) return err.textContent = 'Enter the new meter’s start reading.';
   if (!String(C.technician).trim()) return err.textContent = 'Enter the technician’s name.';
   if (a0 && C.date <= periodStart(a0)) return err.textContent = 'Changeover date must be after ' + fmtDate(periodStart(a0)) + ' (last billed date).';
@@ -1982,36 +2092,46 @@ async function saveChangeover() {
 /* ---------- BOARDS ---------- */
 function viewBoards() {
   var list = S.boards.slice().sort(function (x, y) { return x.name.localeCompare(y.name, undefined, { numeric: true }); });
-  var h = topbar('Temp Boards', S.boards.length + ' configured · ' + availableBoards().length + ' available', '<button class="btn pri" onclick="boardModal()">＋ Configure board</button>');
+  var h = topbar('Temp Boards', mainBoards().length + ' boards · ' + boxBoards().length + ' additional boxes · ' + availableBoards().length + ' boards available', '<button class="btn pri" onclick="boardModal()">＋ Configure board</button>');
   h += list.length ? '<div class="tw"><table><thead><tr><th>Board</th><th>Meter no</th><th>Phase</th><th>Configured</th><th class="num">Current reading</th><th class="num">Daily rent</th><th class="num">Connection</th><th class="num">Disconnection</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (b) {
     var inUse = boardInUse(b.id), a = b.currentAppId ? getApp(b.currentAppId) : null;
-    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + esc(b.meterNo) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + b.reading + '</td><td class="num">' + money(b.dailyRent) + '</td><td class="num">' + money(b.connCharge) + '</td><td class="num">' + money(b.discCharge) + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
+    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + (b.kind === 'box' ? '<span class="badge b-info">Box · no meter</span>' : esc(b.meterNo)) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + (b.kind === 'box' ? '—' : b.reading) + '</td><td class="num">' + bcell(b, 'dailyRent') + (kvaOn(b) ? '<div class="hint">+ kVA ' + b.kva + ' × ' + money(b.kvaRate) + '</div>' : '') + '</td><td class="num">' + bcell(b, 'connCharge') + '</td><td class="num">' + bcell(b, 'discCharge') + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
   }).join('') + '</tbody></table></div>' : '<div class="card empty">No boards configured yet.<div class="mt"><button class="btn pri" onclick="boardModal()">Configure first board</button></div></div>';
   return h;
 }
-function boardModal(id) {
-  var b = id ? clone(getBoard(id)) : { id: uid(), name: '', meterNo: '', configuredDate: today(), reading: 0, connCharge: phaseCharges('Single').connCharge, discCharge: phaseCharges('Single').discCharge, phase: 'Single', dailyRent: phaseCharges('Single').dailyRent, status: 'Available', currentAppId: '' };
-  C = b; var inUse = id && boardInUse(id), hist = id && boardHasHistory(id), isNew = !id;
-  var history = id ? S.apps.filter(function (a) { return a.connection && a.connection.boardId === id; }).sort(function (x, y) { return x.connection.date < y.connection.date ? 1 : -1; }) : [];
+function boardModal(id, draft) {
+  var b = draft || (id ? clone(getBoard(id)) : { id: uid(), name: '', meterNo: '', configuredDate: today(), reading: 0, connCharge: phaseCharges('Single').connCharge, discCharge: phaseCharges('Single').discCharge, phase: 'Single', dailyRent: phaseCharges('Single').dailyRent, status: 'Available', currentAppId: '', kind: 'main', sameAsMain: 'Yes', deposit: '', kvaEnabled: 'No', kva: '', kvaRate: phaseCharges('Single').kvaRate });
+  b.kind = b.kind || 'main'; b.sameAsMain = b.sameAsMain || 'Yes'; b.kvaEnabled = b.kvaEnabled || 'No';
+  C = b; var inUse = id && boardInUse(id), hist = id && boardHasHistory(id), isNew = !id, isBox = b.kind === 'box', same = isBox && b.sameAsMain !== 'No';
+  var history = id ? S.apps.filter(function (a) { return a.connection && (a.connection.boardId === id || (a.connection.boxes || []).some(function (x) { return x.id === id; })); }).sort(function (x, y) { return x.connection.date < y.connection.date ? 1 : -1; }) : [];
   var body = (inUse ? '<div class="pill-note bad" style="margin-bottom:12px">In use by ' + esc((getApp(b.currentAppId) || {}).appNo || 'an application') + '. It must be disconnected before it can be used for another application. Rate changes apply to future connections only.</div>' : '') +
-    '<div class="grid g2">' + fld('Temp board name', 'name', { req: 1, ph: 'TB-01' }) + fld('Meter number', 'meterNo', { req: 1, ro: hist, hint: hist ? 'Locked — use “Meter changeover” to replace the meter.' : '' }) +
-    fld('Board configured date', 'configuredDate', { type: 'date', req: 1 }) + fld(isNew ? 'Initial reading' : 'Current reading', 'reading', { type: 'number', step: 'any', min: 0, req: 1, ro: !isNew && (hist || inUse), hint: !isNew && hist ? 'Carried forward from the last disconnection / bill — not editable. A new meter starts from its own reading via Meter changeover.' : 'Starting meter reading.' }) +
-    fld('Connection charge', 'connCharge', { type: 'number', step: '0.01', min: 0, req: 1 }) + fld('Disconnection charge', 'discCharge', { type: 'number', step: '0.01', min: 0, req: 1 }) +
-    fld('Board phase', 'phase', { options: [['Single', 'Single phase'], ['Three', 'Three phase']], ro: hist, hint: isNew ? 'Charges below are filled automatically from Settings → Board charges by phase.' : '' }) + fld('Board daily rent', 'dailyRent', { type: 'number', step: '0.01', min: 0, req: 1 }) +
+    '<div class="grid g2">' + fld('Board type', 'kind', { options: [['main', 'Main board (with meter)'], ['box', 'Additional box (no meter — under a main board)']], ro: hist, hint: isBox ? 'Connected under a main board during an application. It has no meter of its own.' : '' }) + fld('Temp board name', 'name', { req: 1, ph: isBox ? 'BX-01' : 'TB-01' }) +
+    (isBox ? '' : fld('Meter number', 'meterNo', { req: 1, ro: hist, hint: hist ? 'Locked — use “Meter changeover” to replace the meter.' : '' })) +
+    fld('Board configured date', 'configuredDate', { type: 'date', req: 1 }) +
+    (isBox ? '' : fld(isNew ? 'Initial reading' : 'Current reading', 'reading', { type: 'number', step: 'any', min: 0, req: 1, ro: !isNew && (hist || inUse), hint: !isNew && hist ? 'Carried forward from the last disconnection / bill — not editable. A new meter starts from its own reading via Meter changeover.' : 'Starting meter reading.' })) +
+    fld('Board phase', 'phase', { options: [['Single', 'Single phase'], ['Three', 'Three phase']], ro: hist, hint: isNew ? 'Charges below are filled automatically from Settings → Board charges by phase.' : '' }) +
+    (isBox ? fld('Charges & deposit', 'sameAsMain', { options: [['Yes', 'Same as the main board it is connected under'], ['No', 'Custom charges & deposit']] }) : '') +
+    (same ? '<div class="span2"><div class="pill-note info">Connection charge, disconnection charge, daily rent and deposit follow the main board this box is connected under (deposit = the phase deposit in Settings).</div></div>'
+      : fld('Connection charge', 'connCharge', { type: 'number', step: '0.01', min: 0, req: 1 }) + fld('Disconnection charge', 'discCharge', { type: 'number', step: '0.01', min: 0, req: 1 }) + fld('Board daily rent', 'dailyRent', { type: 'number', step: '0.01', min: 0, req: 1 }) + (isBox ? fld('Deposit', 'deposit', { type: 'number', step: '0.01', min: 0, req: 1 }) : '')) +
+    (isBox ? '' : fld('kVA daily rent', 'kvaEnabled', { options: [['No', 'Not applied'], ['Yes', 'Apply kVA rent (special cases)']], hint: 'Adds a daily kVA rent on top of the board rent. It can also be switched on or off when connecting.' }) + (b.kvaEnabled === 'Yes' ? fld('Board capacity (kVA)', 'kva', { type: 'number', step: 'any', min: 0, req: 1 }) + fld('Rate per kVA per day', 'kvaRate', { type: 'number', step: '0.01', min: 0, req: 1 }) + '<div class="field"><label>kVA rent per day</label><input readonly value="' + money(r2((+b.kva || 0) * (+b.kvaRate || 0))) + '"></div>' : '')) +
     (inUse ? '<div class="field"><label>Status</label><input readonly value="In use"></div>' : fld('Status', 'status', { options: ['Available', 'Maintenance'] })) + '</div>' +
-    (history.length ? '<h3 class="mt">Connection history</h3><div class="tw"><table><thead><tr><th>Application</th><th>Customer</th><th>Connected</th><th>Disconnected</th><th class="num">Start → end reading</th></tr></thead><tbody>' + history.map(function (a) { return '<tr><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '</td><td>' + fmtDate(a.connection.date) + '</td><td>' + (a.disconnection && a.disconnection.date ? fmtDate(a.disconnection.date) : statusBadge('In use')) + '</td><td class="num">' + a.connection.reading + ' → ' + (a.disconnection && a.disconnection.date ? a.disconnection.reading : '…') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + (b.changeovers && b.changeovers.length ? '<h3 class="mt">Meter changeover history</h3><div class="tw"><table><thead><tr><th>Date</th><th>Old meter</th><th class="num">Final reading</th><th>New meter</th><th class="num">Start reading</th><th>Reason / technician</th><th>Application</th></tr></thead><tbody>' + b.changeovers.slice().reverse().map(function (c) { return '<tr><td>' + fmtDate(c.date) + '</td><td>' + esc(c.oldMeterNo) + '</td><td class="num">' + c.oldReading + '</td><td><b>' + esc(c.newMeterNo) + '</b></td><td class="num">' + c.newReading + '</td><td>' + esc(c.reason) + '<div class="hint">' + esc(c.technician) + (c.remarks ? ' · ' + esc(c.remarks) : '') + '</div></td><td>' + (c.appId ? link(c.appNo, 'viewApp', c.appId) + (c.billNo ? '<div class="hint">Interim bill ' + esc(c.billNo) + '</div>' : '') : '—') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + '<div id="b-err" class="err mt"></div>';
-  openModal(id ? 'Board ' + esc(b.name) : 'Configure temp board', body, { wide: !!history.length, foot: (id ? '<span style="margin-right:auto;display:flex;gap:8px">' + (!hist && !inUse ? '<button class="btn bad" ' + oc('deleteBoard', id) + '>Delete</button>' : '') + '<button class="btn" ' + oc('changeoverModal', id) + '>🔄 Meter changeover</button></span>' : '') + '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="saveBoard()">Save board</button>' });
-  bindInputs(topModal(), C, function (k) { if (k === 'phase' && isNew) applyPhaseCharges(); });
+    (history.length ? '<h3 class="mt">Connection history</h3><div class="tw"><table><thead><tr><th>Application</th><th>Customer</th><th>Connected</th><th>Disconnected</th><th class="num">Start → end reading</th></tr></thead><tbody>' + history.map(function (a) { return '<tr><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '</td><td>' + fmtDate(a.connection.date) + '</td><td>' + (a.disconnection && a.disconnection.date ? fmtDate(a.disconnection.date) : statusBadge('In use')) + '</td><td class="num">' + (isBox ? '—' : a.connection.reading + ' → ' + (a.disconnection && a.disconnection.date ? a.disconnection.reading : '…')) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + (b.changeovers && b.changeovers.length ? '<h3 class="mt">Meter changeover history</h3><div class="tw"><table><thead><tr><th>Date</th><th>Old meter</th><th class="num">Final reading</th><th>New meter</th><th class="num">Start reading</th><th>Reason / technician</th><th>Application</th></tr></thead><tbody>' + b.changeovers.slice().reverse().map(function (c) { return '<tr><td>' + fmtDate(c.date) + '</td><td>' + esc(c.oldMeterNo) + '</td><td class="num">' + c.oldReading + '</td><td><b>' + esc(c.newMeterNo) + '</b></td><td class="num">' + c.newReading + '</td><td>' + esc(c.reason) + '<div class="hint">' + esc(c.technician) + (c.remarks ? ' · ' + esc(c.remarks) : '') + '</div></td><td>' + (c.appId ? link(c.appNo, 'viewApp', c.appId) + (c.billNo ? '<div class="hint">Interim bill ' + esc(c.billNo) + '</div>' : '') : '—') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + '<div id="b-err" class="err mt"></div>';
+  openModal(id ? 'Board ' + esc(b.name) : 'Configure temp board', body, { wide: !!history.length, foot: (id ? '<span style="margin-right:auto;display:flex;gap:8px">' + (!hist && !inUse ? '<button class="btn bad" ' + oc('deleteBoard', id) + '>Delete</button>' : '') + (isBox ? '' : '<button class="btn" ' + oc('changeoverModal', id) + '>🔄 Meter changeover</button>') + '</span>' : '') + '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="saveBoard()">Save board</button>' });
+  bindInputs(topModal(), C, function (k) { if (k === 'phase' && isNew) applyPhaseCharges(); if (k === 'kind' || k === 'sameAsMain' || k === 'kvaEnabled') boardModal(id, C); });
 }
 async function saveBoard() {
   var b = C, e = [], cur = getBoard(b.id);
-  ['name', 'meterNo', 'configuredDate'].forEach(function (k) { if (!String(b[k] || '').trim()) e.push(k); });
-  ['reading', 'connCharge', 'discCharge', 'dailyRent'].forEach(function (k) { if (b[k] === '' || isNaN(b[k]) || +b[k] < 0) e.push(k); });
-  if (e.length) return M('#b-err').textContent = 'Fill in all required fields.';
+  var isBox = b.kind === 'box', sameB = isBox && b.sameAsMain !== 'No';
+  (isBox ? ['name', 'configuredDate'] : ['name', 'meterNo', 'configuredDate']).forEach(function (k) { if (!String(b[k] || '').trim()) e.push(k); });
+  (isBox ? (sameB ? [] : ['connCharge', 'discCharge', 'dailyRent', 'deposit']) : ['reading', 'connCharge', 'discCharge', 'dailyRent']).forEach(function (k) { if (b[k] === '' || isNaN(b[k]) || +b[k] < 0) e.push(k); });
+  if (!isBox && b.kvaEnabled === 'Yes' && (!(+b.kva > 0) || b.kvaRate === '' || isNaN(b.kvaRate) || +b.kvaRate < 0)) e.push('kva');
+  if (e.length) return M('#b-err').textContent = 'Fill in all required fields' + (e.indexOf('kva') >= 0 ? ' (kVA capacity and rate)' : '') + '.';
+  if (isBox) { b.meterNo = ''; b.reading = 0; b.kvaEnabled = 'No'; }
   if (S.boards.some(function (x) { return x.id !== b.id && x.name.trim().toLowerCase() === b.name.trim().toLowerCase(); })) return M('#b-err').textContent = 'A board with this name already exists.';
-  if (S.boards.some(function (x) { return x.id !== b.id && String(x.meterNo).trim() === String(b.meterNo).trim(); })) return M('#b-err').textContent = 'This meter number is already assigned to another board.';
-  if (cur) { b.status = boardInUse(b.id) ? 'Connected' : b.status; b.currentAppId = cur.currentAppId; if (boardHasHistory(b.id) || boardInUse(b.id)) { b.reading = cur.reading; b.meterNo = cur.meterNo; b.phase = cur.phase; } }  // never trust edited locked fields
-  ['reading', 'connCharge', 'discCharge', 'dailyRent'].forEach(function (k) { b[k] = +b[k]; });
+  if (!isBox && S.boards.some(function (x) { return x.id !== b.id && x.kind !== 'box' && String(x.meterNo).trim() === String(b.meterNo).trim(); })) return M('#b-err').textContent = 'This meter number is already assigned to another board.';
+  if (cur) { b.status = boardInUse(b.id) ? 'Connected' : b.status; b.currentAppId = cur.currentAppId; if (boardHasHistory(b.id) || boardInUse(b.id)) { b.reading = cur.reading; b.meterNo = cur.meterNo; b.phase = cur.phase; b.kind = cur.kind || 'main'; } }  // never trust edited locked fields
+  ['reading', 'connCharge', 'discCharge', 'dailyRent'].forEach(function (k) { b[k] = +b[k] || 0; });
+  if (isBox) b.deposit = +b.deposit || 0; else if (b.kvaEnabled === 'Yes') { b.kva = +b.kva; b.kvaRate = +b.kvaRate; }
   await saveDoc('boards', b); closeModal(); toast('Board saved');
 }
 async function deleteBoard(id) { if (boardHasHistory(id) || boardInUse(id)) return toast('Board has history and cannot be deleted', true); if (!confirm('Delete this board?')) return; await deleteDocById('boards', id); closeModal(); toast('Board deleted'); }
@@ -2035,7 +2155,7 @@ function viewSettings() {
     '<div class="card"><h2>Cable allowance &amp; rental rules</h2><div class="grid g3">' + n('Free cable — single phase (m)', 'freeSingle') + n('Free cable — three phase (m)', 'freeThree') + n('Maximum connection period (days)', 'maxDays') +
     n('Send to Billing after (days)', 'billAlertDays', 'Meter reading request goes to Billing team after this many unbilled days') + n('Warn before max period (days)', 'warnDays') + tx('Currency', 'currency') + '</div></div>' +
     '<div class="card"><h2>Deposit</h2><div class="grid g3">' + n('Deposit — single phase', 'depositSingle') + n('Deposit — three phase', 'depositThree') + '</div></div>' +
-    '<div class="card"><h2>Board charges by phase</h2><div class="hint" style="margin-bottom:10px">Filled in automatically when a new board is configured and its phase is selected. Existing boards keep their own charges (you can still adjust any board individually).</div><div class="tw"><table class="mini"><thead><tr><th>Phase</th><th>Connection charge</th><th>Disconnection charge</th><th>Daily rent</th></tr></thead><tbody>' + ['Single', 'Three'].map(function (ph) { var c = st.boardCharges[ph]; return '<tr><td><b>' + ph + ' phase</b></td>' + ['connCharge', 'discCharge', 'dailyRent'].map(function (k) { return '<td><input type="number" step="0.01" min="0" value="' + esc(c[k]) + '" onchange="S.settings.boardCharges.' + ph + '.' + k + '=+this.value"></td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>' +
+    '<div class="card"><h2>Board charges by phase</h2><div class="hint" style="margin-bottom:10px">Filled in automatically when a new board is configured and its phase is selected. The kVA rate prefills the optional kVA rent on a board. Existing boards keep their own charges (you can still adjust any board individually).</div><div class="tw"><table class="mini"><thead><tr><th>Phase</th><th>Connection charge</th><th>Disconnection charge</th><th>Daily rent</th><th>kVA rate (per kVA / day)</th></tr></thead><tbody>' + ['Single', 'Three'].map(function (ph) { var c = st.boardCharges[ph]; return '<tr><td><b>' + ph + ' phase</b></td>' + ['connCharge', 'discCharge', 'dailyRent', 'kvaRate'].map(function (k) { return '<td><input type="number" step="0.01" min="0" value="' + esc(c[k]) + '" onchange="S.settings.boardCharges.' + ph + '.' + k + '=+this.value"></td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:6px"><h2 style="margin:0">Electricity tariff categories</h2><button class="btn sm" onclick="S.settings.tariffs.push({id:uid(),name:\'New tariff\',bands:[{upto:100,rate:0},{upto:\'\',rate:0}]});render(true)">＋ Add tariff</button></div>' +
     '<div class="hint" style="margin-bottom:12px">Telescopic bands, each band charged at its own rate. Band limits are per 30 days' + (st.tariffProrate ? ' and pro-rated to the billing period (e.g. a 45-day period stretches the 0–100 band to 0–150)' : '') + '. Verify rates against the current STELCO schedule.</div>' +
     '<div class="grid g3" style="margin-bottom:12px"><div class="field"><label>Band pro-rating</label><select onchange="S.settings.tariffProrate=this.value===\'1\'"><option value="1" ' + (st.tariffProrate ? 'selected' : '') + '>Pro-rate bands by billing days</option><option value="0" ' + (!st.tariffProrate ? 'selected' : '') + '>Fixed 30-day bands</option></select></div>' + n('Fuel surcharge / discount per unit', 'fuelAdj', 'Negative = discount (e.g. −0.12). 0 = none.') + n('GST % on bill', 'gstPct', '0 = not applied') + '</div><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr))">' + tariffs + '</div></div>' +
