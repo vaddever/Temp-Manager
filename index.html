@@ -197,7 +197,7 @@ function defaultSettings() {
     freeSingle: 50, freeThree: 25,
     maxDays: 60, billAlertDays: 30, warnDays: 7,
     depositSingle: 2150, depositThree: 5300,
-    boardCharges: { Single: { connCharge: 150, discCharge: 100, dailyRent: 25, kvaRate: 0 }, Three: { connCharge: 350, discCharge: 250, dailyRent: 60, kvaRate: 0 } },
+    boardCharges: { Single: { connCharge: 150, discCharge: 100, dailyRent: 25, kvaRate: 0, kvaPerAmp: 0.23 }, Three: { connCharge: 350, discCharge: 250, dailyRent: 60, kvaRate: 0, kvaPerAmp: 0.69 } },
     boxCharges: { Single: { connCharge: 150, discCharge: 100, dailyRent: 25, deposit: 2150 }, Three: { connCharge: 350, discCharge: 250, dailyRent: 60, deposit: 5300 } },
     billingEmail: '', accountsEmail: '',
     /* Customer disconnection notice (rentals longer than noticeMinDays) */
@@ -456,7 +456,7 @@ function computeBill(app, to, readingTo, isFinal) {
   var lines = [];
   if (first) lines.push({ desc: 'Connection charge', qty: 1, unit: '', rate: +c.connCharge || 0 });
   if (days > 0) lines.push({ desc: 'Board rent – ' + c.boardName + ' (' + c.phase + ' phase)', qty: days, unit: 'days', rate: +c.dailyRent || 0 });
-  if (c.kva && +c.kva.daily > 0 && days > 0) lines.push({ desc: 'kVA rent – ' + c.kva.kva + ' kVA × ' + money(c.kva.rate) + '/kVA/day', qty: days, unit: 'days', rate: +c.kva.daily });
+  if (c.kva && +c.kva.daily > 0 && days > 0) lines.push({ desc: 'kVA rent – ' + (c.kva.amps ? c.kva.amps + ' A (' + c.kva.kva + ' kVA)' : c.kva.kva + ' kVA') + ' × ' + money(c.kva.rate) + '/kVA/day', qty: days, unit: 'days', rate: +c.kva.daily });
   (c.boxes || []).forEach(function (bx) {
     var bs = bx.date > from ? bx.date : from, bd = Math.max(0, diffDays(bs, to)); if (first && bs === from) bd = Math.max(1, bd);
     if (!bx.connBilled) lines.push({ desc: 'Additional box connection – ' + bx.name, qty: 1, unit: '', rate: +bx.connCharge || 0 });
@@ -964,7 +964,6 @@ function viewApp(id) {
     if (open && surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
     if (a.status === 'Pending Connection') acts.push('<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
     if (a.status === 'Connected') {
-      acts.push('<button class="btn" ' + oc('attachBoxModal', a.id) + '>＋ Additional box</button>');
       acts.push('<button class="btn" ' + oc('servicesModal', a.id) + '>＋ Additional services</button>');
       acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
       var ni0 = noticeInfo(a); if (ni0) acts.push('<button class="btn' + (ni0.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Disconnection notice' + (ni0.sent ? ' ✓' : '') + '</button>');
@@ -1086,7 +1085,7 @@ function viewTechnical() {
       var flag = sd < t ? '<span class="badge b-bad">Overdue</span>' : sd === t ? '<span class="badge b-info">Today</span>' : '';
       var dflag = dc > S.settings.maxDays ? ' <span class="badge b-bad">Over max</span>' : openReading(a.id) ? ' <span class="badge b-warn">With Billing</span>' : '';
       var ni = noticeInfo(a), nflag = ni ? (ni.sent ? ' <span class="badge b-ok" title="Notice sent ' + fmtDT(ni.sent.at) + '">Notice sent</span>' : ni.due ? ' <span class="badge b-warn">Notice due</span>' : '') : '';
-      return '<tr><td><b>' + esc(a.connection.boardName) + '</b><div class="hint">' + a.connection.phase + ' · ' + esc(a.connection.meterNo) + '</div></td><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + fmtDate(a.connection.date) + '</td><td>' + dc + dflag + '</td><td>' + fmtDate(sd) + ' ' + flag + nflag + dmgFlag(a) + svcFlag(a) + '</td><td class="right" style="white-space:nowrap">' + (ni ? '<button class="btn sm' + (ni.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Notice</button> ' : '') + '<button class="btn sm" ' + oc('attachBoxModal', a.id) + '>＋ Box</button> <button class="btn sm" ' + oc('servicesModal', a.id) + '>＋ Services</button> <button class="btn sm" ' + oc('damageModal', a.id) + '>⚠ Damage</button> <button class="btn sm warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button></td></tr>';
+      return '<tr><td><b>' + esc(a.connection.boardName) + '</b><div class="hint">' + a.connection.phase + ' · ' + esc(a.connection.meterNo) + '</div></td><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + fmtDate(a.connection.date) + '</td><td>' + dc + dflag + '</td><td>' + fmtDate(sd) + ' ' + flag + nflag + dmgFlag(a) + svcFlag(a) + '</td><td class="right" style="white-space:nowrap">' + (ni ? '<button class="btn sm' + (ni.due ? ' pri' : '') + '" ' + oc('noticeModal', a.id) + '>✉ Notice</button> ' : '') + '<button class="btn sm" ' + oc('servicesModal', a.id) + '>＋ Services</button> <button class="btn sm" ' + oc('damageModal', a.id) + '>⚠ Damage</button> <button class="btn sm warn" ' + oc('disconnectModal', a.id) + '>Disconnect</button></td></tr>';
     }).join('') + '</tbody></table></div>' : '<div class="card empty">No boards connected</div>';
   } else if (UI.techTab === 'survey') h += techSurveyHtml();
   else if (UI.techTab === 'services') h += techServicesHtml();
@@ -1138,7 +1137,7 @@ function connectModal(appId) {
   if (a.deposit.status === 'Pending') return toast('Deposit must be collected in the Applications module before connection', true);
   if (a.requiresSurvey && !surveyOk(a)) return toast('Site survey must be completed and the quotation accepted before connection (' + (a.survey ? a.survey.status : 'survey not done') + ')', true);
   var t = today();
-  C = { appId: appId, boardId: '', date: a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t, reading: '', cableLength: '', cableId: '', discDate: a.reqDiscDate, technician: officer(), remarks: '', svc: [], boxIds: [], kvaOn: false, kva: '', kvaRate: '', _after: 'updateConnCalc' };
+  C = { appId: appId, boardId: '', date: a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t, reading: '', cableLength: '', cableId: '', discDate: a.reqDiscDate, technician: officer(), remarks: '', svc: [], boxIds: [], kvaOn: false, amps: '', kvaRate: '', _after: 'updateConnCalc' };
   var boards = availableBoards(), busy = S.boards.filter(function (b) { return b.kind !== 'box' && boardInUse(b.id); });
   var match = boards.filter(function (b) { return b.phase === a.location.phase; }), other = boards.filter(function (b) { return b.phase !== a.location.phase; });
   var opt = function (b) { return '<option value="' + b.id + '">' + esc(b.name) + ' · ' + b.phase + ' phase · Meter ' + esc(b.meterNo) + ' · ' + money(rates(b).dailyRent) + '/day</option>'; };
@@ -1151,9 +1150,9 @@ function connectModal(appId) {
     fld('Cable length used (m)', 'cableLength', { type: 'number', req: 1, min: 0, step: 'any', hint: 'Free: ' + S.settings.freeSingle + ' m single phase / ' + S.settings.freeThree + ' m three phase' }) +
     '<div class="field"><label>Cable size (for excess length)</label><select data-k="cableId" id="c-cable"></select><div class="hint" id="c-cable-hint"></div></div>' +
     fld('Scheduled disconnection date', 'discDate', { type: 'date', req: 1 }) + fld('Technician', 'technician', { req: 1 }) +
-    fld('Remarks', 'remarks', { area: 1, cls: 'span2' }) + '</div><h3 class="mt">kVA daily rent <span class="hint">(optional)</span></h3><div id="c-kva"></div><h3 class="mt">Additional boxes under this meter <span class="hint">(optional — tick one or more; no meter of their own)</span></h3><div id="c-boxes"></div><h3 class="mt">Additional services &amp; items <span class="hint">(optional — provided during the connection)</span></h3><div id="xs-svc"></div><h3 class="mt">Estimated charges</h3><div class="calc" id="c-calc"></div><div id="c-err" class="err" style="margin-top:8px"></div>';
+    fld('Remarks', 'remarks', { area: 1, cls: 'span2' }) + '</div><h3 class="mt">kVA daily rent <span class="hint">(optional)</span></h3><div id="c-kva"></div><h3 class="mt">Additional boxes under this meter <span class="hint">(optional — added only at connection; tick one or more)</span></h3><div id="c-boxes"></div><h3 class="mt">Additional services &amp; items <span class="hint">(optional — provided during the connection)</span></h3><div id="xs-svc"></div><h3 class="mt">Estimated charges</h3><div class="calc" id="c-calc"></div><div id="c-err" class="err" style="margin-top:8px"></div>';
   openModal('Connect temp board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="c-save" onclick="saveConnect()">Confirm connection</button>' });
-  bindInputs(topModal(), C, function (k) { if (k === 'boardId') { var b = getBoard(C.boardId); C.reading = b ? b.reading : ''; M('[data-k="reading"]').value = C.reading; C.cableId = ''; fillCables(); C.kvaOn = !!(b && kvaOn(b)); C.kva = b && b.kva ? b.kva : ''; C.kvaRate = b ? rates(b).kvaRate : ''; kvaRender(); boxesRender(b); } updateConnCalc(); });
+  bindInputs(topModal(), C, function (k) { if (k === 'boardId') { var b = getBoard(C.boardId); C.reading = b ? b.reading : ''; M('[data-k="reading"]').value = C.reading; C.cableId = ''; fillCables(); C.kvaOn = !!(b && kvaOn(b)); C.amps = b && b.amps ? b.amps : ''; C.kvaRate = b ? rates(b).kvaRate : ''; kvaRender(); boxesRender(b); } updateConnCalc(); });
   fillCables(); kvaRender(); boxesRender(null); xsRender('svc', 'updateConnCalc');
 }
 function fillCables() {
@@ -1173,7 +1172,7 @@ function updateConnCalc() {
   M('#c-cable-hint').innerHTML = s.excess > 0 ? '<b style="color:var(--warn)">Excess ' + s.excess + ' m</b> over the free ' + s.free + ' m' : 'Within free ' + s.free + ' m — no cable charge';
   var lines = [{ desc: 'Connection charge', qty: 1, rate: rates(s.b).connCharge }, { desc: 'Board rent', qty: s.days, unit: 'days', rate: rates(s.b).dailyRent }];
   if (s.excess > 0) lines.push({ desc: 'Excess cable ' + s.excess + ' m' + (s.cab ? ' × ' + s.cab.size + ' @ ' + money(s.cab.rate) + '/m/day' : ' (select cable size)'), qty: s.days, unit: 'days', rate: s.cab ? r2(s.excess * s.cab.rate) : 0 });
-  if (C.kvaOn && +C.kva > 0) lines.push({ desc: 'kVA rent – ' + C.kva + ' kVA × ' + money(+C.kvaRate || 0) + '/kVA/day', qty: s.days, unit: 'days', rate: r2(+C.kva * (+C.kvaRate || 0)) });
+  if (C.kvaOn && +C.amps > 0) { var kc = kvaCalc(s.b.phase, C.amps, C.kvaRate); lines.push({ desc: 'kVA rent – ' + kc.amps + ' A (' + kc.kva + ' kVA) × ' + money(kc.rate) + '/kVA/day', qty: s.days, unit: 'days', rate: kc.daily }); }
   var bxs = selBoxes(s.b); bxs.forEach(function (x) { lines.push({ desc: 'Additional box connection – ' + x.box.name, qty: 1, rate: x.t.connCharge }); lines.push({ desc: 'Additional box rent – ' + x.box.name, qty: s.days, unit: 'days', rate: x.t.dailyRent }); });
   (C.svc || []).filter(function (x) { return String(x.name || '').trim() && +x.qty > 0 && x.rate !== '' && !isNaN(x.rate); }).forEach(function (x) { lines.push({ desc: 'Additional service – ' + x.name, qty: +x.qty, unit: x.unit || 'pcs', rate: +x.rate }); });
   lines.push({ desc: 'Disconnection charge', qty: 1, rate: rates(s.b).discCharge });
@@ -1200,7 +1199,7 @@ async function saveConnect() {
   if (dd > +st.maxDays) return err.textContent = 'Maximum connection period is ' + st.maxDays + ' days.';
   if (!String(C.technician || '').trim()) return err.textContent = 'Enter technician name.';
   var svcRows = xsClean(C.svc, C.date, 'At connection'); if (typeof svcRows === 'string') return err.textContent = svcRows;
-  if (C.kvaOn && !(+C.kva > 0)) return err.textContent = 'Enter the kVA capacity, or untick kVA rent.';
+  if (C.kvaOn && !(+C.amps > 0)) return err.textContent = 'Enter the rating in Amps, or untick kVA rent.';
   var boxRecs = [], boxDocs = [];
   for (var bi = 0; bi < (C.boxIds || []).length; bi++) { var bxd = getBoard(C.boxIds[bi]); if (!bxd || bxd.kind !== 'box' || bxd.status !== 'Available' || boardInUse(bxd.id)) return err.textContent = (bxd ? bxd.name : 'Box') + ' is not available.'; boxRecs.push(boxRecord(bxd, s.b, C.date)); var bdoc = clone(bxd); bdoc.status = 'Connected'; bdoc.currentAppId = C.appId; boxDocs.push(bdoc); }
   if (boardInUse(s.b.id) || s.b.status !== 'Available') return err.textContent = s.b.name + ' is in use — it must be disconnected before it can be connected again.';
@@ -1208,7 +1207,7 @@ async function saveConnect() {
   var a = clone(s.a);
   a.connection = { boardId: s.b.id, boardName: s.b.name, meterNo: s.b.meterNo, phase: s.b.phase, date: C.date, reading: +s.b.reading, cableLength: s.len, freeLength: s.free, excessLength: s.excess, cableId: s.cab ? s.cab.id : '', cableSize: s.cab && s.excess > 0 ? s.cab.size : '', cableRate: s.cab && s.excess > 0 ? +s.cab.rate : 0, connCharge: rates(s.b).connCharge, discCharge: rates(s.b).discCharge, dailyRent: rates(s.b).dailyRent, technician: C.technician, remarks: C.remarks, plannedDays: dd, estimate: C._estimate, at: Date.now() };
   a.disconnection = { scheduledDate: C.discDate }; a.billedUpTo = ''; a.status = 'Connected';
-  a.connection.kva = C.kvaOn && +C.kva > 0 ? { kva: +C.kva, rate: +C.kvaRate || 0, daily: r2(+C.kva * (+C.kvaRate || 0)) } : null;
+  a.connection.kva = C.kvaOn && +C.amps > 0 ? kvaCalc(s.b.phase, C.amps, C.kvaRate) : null;
   a.connection.boxes = boxRecs;
   if (a.deposit.required) { var tps = boxRecs.filter(function (x) { return x.deposit > 0; }); if (tps.length) a.depositTopups = (a.depositTopups || []).concat(tps.map(function (x) { return { id: uid(), boxId: x.id, boxName: x.name, amount: x.deposit, status: 'Pending' }; })); }
   if (svcRows.length) { a.addServices = (a.addServices || []).concat(svcRows); }
@@ -1831,12 +1830,14 @@ function techServicesHtml() {
 }
 
 /* ---------- ADDITIONAL BOXES (no meter, under a main board) & kVA RENT ---------- */
-function rates(b) { var c = ((S.settings && S.settings.boardCharges) || {})[b && b.phase] || {}; return { connCharge: +c.connCharge || 0, discCharge: +c.discCharge || 0, dailyRent: +c.dailyRent || 0, kvaRate: +c.kvaRate || 0 }; }
+function rates(b) { var c = ((S.settings && S.settings.boardCharges) || {})[b && b.phase] || {}; return { connCharge: +c.connCharge || 0, discCharge: +c.discCharge || 0, dailyRent: +c.dailyRent || 0, kvaRate: +c.kvaRate || 0, kvaPerAmp: +c.kvaPerAmp || 0 }; }
 function boxRates(ph) { var c = ((S.settings && S.settings.boxCharges) || {})[ph] || {}; return { connCharge: +c.connCharge || 0, discCharge: +c.discCharge || 0, dailyRent: +c.dailyRent || 0, deposit: +c.deposit || 0 }; }
 function mainBoards() { return S.boards.filter(function (b) { return b.kind !== 'box'; }); }
 function boxBoards() { return S.boards.filter(function (b) { return b.kind === 'box'; }); }
 function availableBoxes() { return S.boards.filter(function (b) { return b.kind === 'box' && b.status === 'Available' && !boardInUse(b.id); }); }
-function kvaOn(b) { return b.kind !== 'box' && b.kvaEnabled === 'Yes' && +b.kva > 0; }
+function kvaOn(b) { return b.kind !== 'box' && b.kvaEnabled === 'Yes' && +b.amps > 0; }
+/* kVA = Amps x kVA-per-amp of the phase (single: 230 V -> 0.23, three: sqrt3 x 400 V -> 0.69); rent/day = kVA x rate per kVA */
+function kvaCalc(ph, amps, rate) { var per = rates({ phase: ph }).kvaPerAmp, kva = Math.round((+amps || 0) * per * 1000) / 1000; return { amps: +amps || 0, perAmp: per, kva: kva, rate: +rate || 0, daily: r2(kva * (+rate || 0)) }; }
 function bcell(b, k) { return money((b.kind === 'box' ? boxRates(b.phase) : rates(b))[k]); }
 /* charges of a box: same as the main board it is connected under, or its own custom charges */
 function boxTerms(box, main) { return boxRates(box.phase); }
@@ -1855,41 +1856,9 @@ function toggleBox(id, on) { var i = C.boxIds.indexOf(id); if (on && i < 0) C.bo
 function kvaRender() {
   var el = M('#c-kva'); if (!el) return; var b = getBoard(C.boardId);
   if (!b) { el.innerHTML = '<div class="hint">Select a board.</div>'; return; }
+  var k = kvaCalc(b.phase, C.amps, C.kvaRate);
   el.innerHTML = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" ' + (C.kvaOn ? 'checked' : '') + ' onchange="C.kvaOn=this.checked;kvaRender();updateConnCalc()"> Apply kVA daily rent for this connection <span class="muted">(special cases)</span></label>' +
-    (C.kvaOn ? '<div class="grid g3 mt"><div class="field"><label>Capacity (kVA)</label><input type="number" min="0" step="any" value="' + esc(C.kva) + '" oninput="C.kva=this.value===\'\'?\'\':+this.value;updateConnCalc()" onchange="kvaRender()"></div><div class="field"><label>Rate per kVA per day</label><input readonly value="' + money(+C.kvaRate || 0) + '"><div class="hint">' + (+C.kvaRate ? 'From Settings' : 'Rate is 0 — set it in Settings → Board charges') + '</div></div><div class="field"><label>kVA rent per day</label><input readonly value="' + money(r2((+C.kva || 0) * (+C.kvaRate || 0))) + '"></div></div>' : '');
-}
-
-/* attach additional boxes to a connected application */
-function attachBoxModal(id) {
-  var a = getApp(id); if (!a) return;
-  if (a.status !== 'Connected') return toast('Boxes can be added while the board is connected', true);
-  C = { appId: id, date: today(), technician: officer() || '', boxIds: [], _after: 'boxCalc' };
-  var body = '<div class="sec" style="margin-bottom:12px"><dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>Main board</dt><dd>' + esc(a.connection.boardName) + ' · ' + esc(a.connection.meterNo) + ' · ' + a.connection.phase + ' phase</dd><dt>Boxes already under this meter</dt><dd>' + ((a.connection.boxes || []).map(function (x) { return esc(x.name); }).join(', ') || '—') + '</dd></dl></div>' +
-    '<div class="grid g2">' + fld('Date connected', 'date', { type: 'date', req: 1, min: a.connection.date, max: today() }) + fld('Technician', 'technician', { req: 1 }) + '</div><h3 class="mt">Select box(es) to add under this meter <span class="hint">(several allowed)</span></h3><div id="c-boxes"></div><div class="calc mt" id="box-calc"></div><div id="box-err" class="err mt"></div>';
-  openModal('Additional box · ' + esc(a.appNo), body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="box-save" onclick="saveBoxes()">Connect box(es)</button>' });
-  bindInputs(topModal(), C); boxesRender(a.connection); boxCalc();
-}
-function boxCalc() {
-  var a = getApp(C.appId), el = M('#box-calc'); if (!a || !el) return; var sel = selBoxes(a.connection);
-  if (!sel.length) { el.innerHTML = '<span class="muted">Select a box to see charges.</span>'; return; }
-  var lines = []; sel.forEach(function (x) { lines.push({ desc: 'Additional box connection – ' + x.box.name, qty: 1, rate: x.t.connCharge }); lines.push({ desc: 'Additional box rent – ' + x.box.name + ' (from connection date, billed daily)', qty: 1, rate: x.t.dailyRent }); });
-  lines.forEach(function (l) { l.amount = r2(l.qty * l.rate); });
-  var dep = a.deposit.required ? sum(sel, function (x) { return x.t.deposit; }) : 0;
-  el.innerHTML = calcLinesHtml({ lines: lines, total: sum(lines, function (l) { return l.amount; }) }).replace('Bill total', 'Initial charges (rent billed per day)') + '<div class="pill-note' + (dep > 0 ? '' : ' info') + '">' + (dep > 0 ? 'Additional deposit of <b>' + money(dep) + '</b> will be collected by the Applications team. Disconnection charge is billed on final disconnection.' : 'No additional deposit (customer has a permanent meter). Disconnection charge is billed on final disconnection.') + '</div>';
-}
-async function saveBoxes() {
-  var err = M('#box-err'), a0 = getApp(C.appId);
-  if (!a0 || a0.status !== 'Connected') return err.textContent = 'Board is no longer connected.';
-  if (!C.date) return err.textContent = 'Enter the date.'; if (!String(C.technician || '').trim()) return err.textContent = 'Enter technician name.';
-  if (!C.boxIds.length) return err.textContent = 'Select at least one box.';
-  var a = clone(a0), recs = [], docs = [];
-  for (var i = 0; i < C.boxIds.length; i++) { var bx = getBoard(C.boxIds[i]); if (!bx || bx.kind !== 'box' || bx.status !== 'Available' || boardInUse(bx.id)) return err.textContent = (bx ? bx.name : 'Box') + ' is not available.'; recs.push(boxRecord(bx, a.connection, C.date)); var d = clone(bx); d.status = 'Connected'; d.currentAppId = a.id; docs.push(d); }
-  a.connection.boxes = (a.connection.boxes || []).concat(recs);
-  var dep = a.deposit.required ? recs.filter(function (x) { return x.deposit > 0; }) : [];
-  if (dep.length) a.depositTopups = (a.depositTopups || []).concat(dep.map(function (x) { return { id: uid(), boxId: x.id, boxName: x.name, amount: x.deposit, status: 'Pending' }; }));
-  logEntry(a, 'Additional box connected under ' + a.connection.boardName + ': ' + recs.map(function (x) { return x.name; }).join(', ') + ' (' + C.date + ')' + (dep.length ? ' — additional deposit ' + money(sum(dep, function (x) { return x.deposit; })) + ' to be collected' : ''));
-  M('#box-save').disabled = true;
-  try { await saveMany([['apps', a]].concat(docs.map(function (d) { return ['boards', d]; }))); closeModal(); toast(recs.length + ' box(es) connected' + (dep.length ? ' — additional deposit pending (Applications)' : '')); } catch (e) { M('#box-save').disabled = false; }
+    (C.kvaOn ? '<div class="grid g3 mt"><div class="field"><label>Rating (Amps)</label><input type="number" min="0" step="any" value="' + esc(C.amps) + '" oninput="C.amps=this.value===\'\'?\'\':+this.value;updateConnCalc()" onchange="kvaRender()"><div class="hint">1 A = ' + k.perAmp + ' kVA (' + b.phase + ' phase)</div></div><div class="field"><label>Capacity (kVA)</label><input readonly value="' + k.kva + ' kVA"></div><div class="field"><label>kVA rate per day</label><input readonly value="' + money(k.rate) + '"><div class="hint">' + (k.rate ? 'From Settings' : 'Rate is 0 — set it in Settings → Board charges') + '</div></div></div><div class="hint mt">kVA rent per day: <b>' + money(k.daily) + '</b> (' + k.kva + ' kVA × ' + money(k.rate) + ')</div>' : '');
 }
 
 /* additional deposit for boxes — collected in the Applications module */
@@ -1901,7 +1870,7 @@ function topupPaymentModal(appId) {
 }
 function connExtrasHtml(a) {
   var c = a.connection; if (!c) return ''; var bx = c.boxes || [], tp = a.depositTopups || [], h = '';
-  if (c.kva) h += '<dt>kVA rent</dt><dd>' + c.kva.kva + ' kVA × ' + money(c.kva.rate) + '/kVA/day = <b>' + money(c.kva.daily) + '/day</b></dd>';
+  if (c.kva) h += '<dt>kVA rent</dt><dd>' + (c.kva.amps ? c.kva.amps + ' A = ' : '') + c.kva.kva + ' kVA × ' + money(c.kva.rate) + '/kVA/day = <b>' + money(c.kva.daily) + '/day</b></dd>';
   if (!h && !bx.length) return '';
   var t = h ? '<dl class="kv">' + h + '</dl>' : '';
   if (bx.length) t += '<div class="tw mt"><table><thead><tr><th>Additional box</th><th>Connected</th><th class="num">Connection</th><th class="num">Rent / day</th><th class="num">Disconnection</th><th class="num">Deposit</th><th>Deposit status</th></tr></thead><tbody>' + bx.map(function (x) {
@@ -2097,12 +2066,12 @@ function viewBoards() {
   var h = topbar('Temp Boards', mainBoards().length + ' boards · ' + boxBoards().length + ' additional boxes · ' + availableBoards().length + ' boards available', '<button class="btn pri" onclick="boardModal()">＋ Configure board</button>');
   h += list.length ? '<div class="tw"><table><thead><tr><th>Board</th><th>Meter no</th><th>Phase</th><th>Configured</th><th class="num">Current reading</th><th class="num">Daily rent</th><th class="num">Connection</th><th class="num">Disconnection</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (b) {
     var inUse = boardInUse(b.id), a = b.currentAppId ? getApp(b.currentAppId) : null;
-    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + (b.kind === 'box' ? '<span class="badge b-info">Box · no meter</span>' : esc(b.meterNo)) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + (b.kind === 'box' ? '—' : b.reading) + '</td><td class="num">' + bcell(b, 'dailyRent') + (kvaOn(b) ? '<div class="hint">+ kVA ' + b.kva + ' × ' + money(rates(b).kvaRate) + '</div>' : '') + '</td><td class="num">' + bcell(b, 'connCharge') + '</td><td class="num">' + bcell(b, 'discCharge') + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
+    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + (b.kind === 'box' ? '<span class="badge b-info">Box · no meter</span>' : esc(b.meterNo)) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + (b.kind === 'box' ? '—' : b.reading) + '</td><td class="num">' + bcell(b, 'dailyRent') + (kvaOn(b) ? '<div class="hint">+ kVA rent ' + b.amps + ' A = ' + kvaCalc(b.phase, b.amps, rates(b).kvaRate).kva + ' kVA</div>' : '') + '</td><td class="num">' + bcell(b, 'connCharge') + '</td><td class="num">' + bcell(b, 'discCharge') + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
   }).join('') + '</tbody></table></div>' : '<div class="card empty">No boards configured yet.<div class="mt"><button class="btn pri" onclick="boardModal()">Configure first board</button></div></div>';
   return h;
 }
 function boardModal(id, draft) {
-  var b = draft || (id ? clone(getBoard(id)) : { id: uid(), name: '', meterNo: '', configuredDate: today(), reading: 0, phase: 'Single', status: 'Available', currentAppId: '', kind: 'main', kvaEnabled: 'No', kva: '', qty: 1 });
+  var b = draft || (id ? clone(getBoard(id)) : { id: uid(), name: '', meterNo: '', configuredDate: today(), reading: 0, phase: 'Single', status: 'Available', currentAppId: '', kind: 'main', kvaEnabled: 'No', amps: '', qty: 1 });
   b.kind = b.kind || 'main'; b.sameAsMain = b.sameAsMain || 'Yes'; b.kvaEnabled = b.kvaEnabled || 'No';
   C = b; var inUse = id && boardInUse(id), hist = id && boardHasHistory(id), isNew = !id, isBox = b.kind === 'box', rt = isBox ? boxRates(b.phase) : rates(b);
   var history = id ? S.apps.filter(function (a) { return a.connection && (a.connection.boardId === id || (a.connection.boxes || []).some(function (x) { return x.id === id; })); }).sort(function (x, y) { return x.connection.date < y.connection.date ? 1 : -1; }) : [];
@@ -2112,7 +2081,7 @@ function boardModal(id, draft) {
     fld('Board configured date', 'configuredDate', { type: 'date', req: 1 }) +
     (isBox ? (isNew ? fld('Number of boxes to create', 'qty', { type: 'number', min: 1, max: 20, step: 1, hint: 'More than one: names are numbered automatically (e.g. BX-01-1, BX-01-2).' }) : '') : fld(isNew ? 'Initial reading' : 'Current reading', 'reading', { type: 'number', step: 'any', min: 0, req: 1, ro: !isNew && (hist || inUse), hint: !isNew && hist ? 'Carried forward from the last disconnection / bill — not editable. A new meter starts from its own reading via Meter changeover.' : 'Starting meter reading.' })) +
     fld('Board phase', 'phase', { options: [['Single', 'Single phase'], ['Three', 'Three phase']], ro: hist, hint: isBox ? 'Box charges follow this phase. A box is added under a main board of the same phase.' : 'Charges follow the selected phase.' }) +
-    (isBox ? '' : fld('kVA daily rent', 'kvaEnabled', { options: [['No', 'Not applied'], ['Yes', 'Apply kVA rent (special cases)']], hint: 'Adds a daily kVA rent on top of the board rent. It can also be switched on or off when connecting.' }) + (b.kvaEnabled === 'Yes' ? fld('Board capacity (kVA)', 'kva', { type: 'number', step: 'any', min: 0, req: 1 }) + '<div class="field"><label>Rate per kVA per day</label><input readonly value="' + money(rt.kvaRate) + '"><div class="hint">From Settings</div></div><div class="field"><label>kVA rent per day</label><input readonly value="' + money(r2((+b.kva || 0) * rt.kvaRate)) + '"></div>' : '')) +
+    (isBox ? '' : fld('kVA daily rent', 'kvaEnabled', { options: [['No', 'Not applied'], ['Yes', 'Apply kVA rent (special cases)']], hint: 'Adds a daily kVA rent on top of the board rent. It can also be switched on or off when connecting.' }) + (b.kvaEnabled === 'Yes' ? fld('Board rating (Amps)', 'amps', { type: 'number', step: 'any', min: 0, req: 1, hint: '1 A = ' + rt.kvaPerAmp + ' kVA on ' + b.phase + ' phase (Settings).' }) + '<div class="field"><label>Capacity (kVA)</label><input readonly value="' + kvaCalc(b.phase, b.amps, rt.kvaRate).kva + ' kVA"></div><div class="field"><label>kVA rent per day</label><input readonly value="' + money(kvaCalc(b.phase, b.amps, rt.kvaRate).daily) + '"><div class="hint">' + money(rt.kvaRate) + ' per kVA per day (Settings)</div></div>' : '')) +
     (inUse ? '<div class="field"><label>Status</label><input readonly value="In use"></div>' : fld('Status', 'status', { options: ['Available', 'Maintenance'] })) + '</div>' +
     '<div class="sec mt"><h3>Charges — ' + b.phase + ' phase <span class="hint">(set in Settings; not editable here)</span></h3><dl class="kv"><dt>Connection charge</dt><dd>' + money(rt.connCharge) + '</dd><dt>Disconnection charge</dt><dd>' + money(rt.discCharge) + '</dd><dt>Daily rent</dt><dd>' + money(rt.dailyRent) + '</dd>' + (isBox ? '<dt>Deposit</dt><dd>' + money(rt.deposit) + '</dd>' : '') + '</dl><div class="mt"><button class="btn sm" onclick="closeModal();go(\'settings\')">Open Settings →</button></div></div>' +
     (history.length ? '<h3 class="mt">Connection history</h3><div class="tw"><table><thead><tr><th>Application</th><th>Customer</th><th>Connected</th><th>Disconnected</th><th class="num">Start → end reading</th></tr></thead><tbody>' + history.map(function (a) { return '<tr><td>' + link(a.appNo, 'viewApp', a.id) + '</td><td>' + esc(a.customer.name) + '</td><td>' + fmtDate(a.connection.date) + '</td><td>' + (a.disconnection && a.disconnection.date ? fmtDate(a.disconnection.date) : statusBadge('In use')) + '</td><td class="num">' + (isBox ? '—' : a.connection.reading + ' → ' + (a.disconnection && a.disconnection.date ? a.disconnection.reading : '…')) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + (b.changeovers && b.changeovers.length ? '<h3 class="mt">Meter changeover history</h3><div class="tw"><table><thead><tr><th>Date</th><th>Old meter</th><th class="num">Final reading</th><th>New meter</th><th class="num">Start reading</th><th>Reason / technician</th><th>Application</th></tr></thead><tbody>' + b.changeovers.slice().reverse().map(function (c) { return '<tr><td>' + fmtDate(c.date) + '</td><td>' + esc(c.oldMeterNo) + '</td><td class="num">' + c.oldReading + '</td><td><b>' + esc(c.newMeterNo) + '</b></td><td class="num">' + c.newReading + '</td><td>' + esc(c.reason) + '<div class="hint">' + esc(c.technician) + (c.remarks ? ' · ' + esc(c.remarks) : '') + '</div></td><td>' + (c.appId ? link(c.appNo, 'viewApp', c.appId) + (c.billNo ? '<div class="hint">Interim bill ' + esc(c.billNo) + '</div>' : '') : '—') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + '<div id="b-err" class="err mt"></div>';
@@ -2124,13 +2093,13 @@ async function saveBoard() {
   var isBox = b.kind === 'box';
   (isBox ? ['name', 'configuredDate'] : ['name', 'meterNo', 'configuredDate']).forEach(function (k) { if (!String(b[k] || '').trim()) e.push(k); });
   (isBox ? [] : ['reading']).forEach(function (k) { if (b[k] === '' || isNaN(b[k]) || +b[k] < 0) e.push(k); });
-  if (!isBox && b.kvaEnabled === 'Yes' && !(+b.kva > 0)) e.push('kva');
-  if (e.length) return M('#b-err').textContent = 'Fill in all required fields' + (e.indexOf('kva') >= 0 ? ' (kVA capacity)' : '') + '.';
+  if (!isBox && b.kvaEnabled === 'Yes' && !(+b.amps > 0)) e.push('kva');
+  if (e.length) return M('#b-err').textContent = 'Fill in all required fields' + (e.indexOf('kva') >= 0 ? ' (board rating in Amps)' : '') + '.';
   if (isBox) { b.meterNo = ''; b.reading = 0; b.kvaEnabled = 'No'; }
   if (S.boards.some(function (x) { return x.id !== b.id && x.name.trim().toLowerCase() === b.name.trim().toLowerCase(); })) return M('#b-err').textContent = 'A board with this name already exists.';
   if (!isBox && S.boards.some(function (x) { return x.id !== b.id && x.kind !== 'box' && String(x.meterNo).trim() === String(b.meterNo).trim(); })) return M('#b-err').textContent = 'This meter number is already assigned to another board.';
   if (cur) { b.status = boardInUse(b.id) ? 'Connected' : b.status; b.currentAppId = cur.currentAppId; if (boardHasHistory(b.id) || boardInUse(b.id)) { b.reading = cur.reading; b.meterNo = cur.meterNo; b.phase = cur.phase; b.kind = cur.kind || 'main'; } }  // never trust edited locked fields
-  b.reading = +b.reading || 0; if (!isBox && b.kvaEnabled === 'Yes') b.kva = +b.kva;
+  b.reading = +b.reading || 0; if (!isBox && b.kvaEnabled === 'Yes') b.amps = +b.amps; delete b.kva;
   ['connCharge', 'discCharge', 'dailyRent', 'kvaRate', 'deposit', 'sameAsMain'].forEach(function (k) { delete b[k]; });   // charges live in Settings only
   var qty = Math.max(1, Math.min(20, parseInt(b.qty, 10) || 1)); delete b.qty;
   if (isBox && !cur && qty > 1) {
@@ -2161,7 +2130,7 @@ function viewSettings() {
     '<div class="card"><h2>Cable allowance &amp; rental rules</h2><div class="grid g3">' + n('Free cable — single phase (m)', 'freeSingle') + n('Free cable — three phase (m)', 'freeThree') + n('Maximum connection period (days)', 'maxDays') +
     n('Send to Billing after (days)', 'billAlertDays', 'Meter reading request goes to Billing team after this many unbilled days') + n('Warn before max period (days)', 'warnDays') + tx('Currency', 'currency') + '</div></div>' +
     '<div class="card"><h2>Deposit</h2><div class="grid g3">' + n('Deposit — single phase', 'depositSingle') + n('Deposit — three phase', 'depositThree') + '</div></div>' +
-    '<div class="card"><h2>Board charges by phase</h2><div class="hint" style="margin-bottom:10px">Board charges are changed <b>here only</b> — not in board setup. Every board uses the charges of its phase. The kVA rate applies to boards that have kVA rent switched on.</div><div class="tw"><table class="mini"><thead><tr><th>Phase</th><th>Connection charge</th><th>Disconnection charge</th><th>Daily rent</th><th>kVA rate (per kVA / day)</th></tr></thead><tbody>' + ['Single', 'Three'].map(function (ph) { var c = st.boardCharges[ph]; return '<tr><td><b>' + ph + ' phase</b></td>' + ['connCharge', 'discCharge', 'dailyRent', 'kvaRate'].map(function (k) { return '<td><input type="number" step="0.01" min="0" value="' + esc(c[k]) + '" onchange="S.settings.boardCharges.' + ph + '.' + k + '=+this.value"></td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>' +
+    '<div class="card"><h2>Board charges by phase</h2><div class="hint" style="margin-bottom:10px">Board charges are changed <b>here only</b> — not in board setup. Every board uses the charges of its phase. kVA rent (boards with it switched on): kVA = Amps × kVA per Amp (single phase 230 V: 1 A = 0.23 kVA; three phase √3 × 400 V: 1 A = 0.69 kVA), then daily rent = kVA × kVA rate.</div><div class="tw"><table class="mini"><thead><tr><th>Phase</th><th>Connection charge</th><th>Disconnection charge</th><th>Daily rent</th><th>kVA rate (per kVA / day)</th><th>kVA per Amp</th></tr></thead><tbody>' + ['Single', 'Three'].map(function (ph) { var c = st.boardCharges[ph]; return '<tr><td><b>' + ph + ' phase</b></td>' + ['connCharge', 'discCharge', 'dailyRent', 'kvaRate', 'kvaPerAmp'].map(function (k) { return '<td><input type="number" step="any" min="0" value="' + esc(c[k]) + '" onchange="S.settings.boardCharges.' + ph + '.' + k + '=+this.value"></td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:6px"><h2 style="margin:0">Electricity tariff categories</h2><button class="btn sm" onclick="S.settings.tariffs.push({id:uid(),name:\'New tariff\',bands:[{upto:100,rate:0},{upto:\'\',rate:0}]});render(true)">＋ Add tariff</button></div>' +
     '<div class="hint" style="margin-bottom:12px">Telescopic bands, each band charged at its own rate. Band limits are per 30 days' + (st.tariffProrate ? ' and pro-rated to the billing period (e.g. a 45-day period stretches the 0–100 band to 0–150)' : '') + '. Verify rates against the current STELCO schedule.</div>' +
     '<div class="grid g3" style="margin-bottom:12px"><div class="field"><label>Band pro-rating</label><select onchange="S.settings.tariffProrate=this.value===\'1\'"><option value="1" ' + (st.tariffProrate ? 'selected' : '') + '>Pro-rate bands by billing days</option><option value="0" ' + (!st.tariffProrate ? 'selected' : '') + '>Fixed 30-day bands</option></select></div>' + n('Fuel surcharge / discount per unit', 'fuelAdj', 'Negative = discount (e.g. −0.12). 0 = none.') + n('GST % on bill', 'gstPct', '0 = not applied') + '</div><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr))">' + tariffs + '</div></div>' +
