@@ -264,6 +264,16 @@ function depReqText(a) {
   return 'No' + (parts.length ? ' — ' + parts.join('; ') : '');
 }
 function canBillLater() { return team() === 'Admin' || !!teamRights().billLater; }
+/* ---------- MERGED APPLICATIONS: same owner + same location, one main application, billed as one bill ---------- */
+function ownerKey(a) { return a.customerId || custDocId(a.customer.idNo); }
+function locKey(l) { return [l.atoll || '', islandName(l) || '', String(l.address || '').trim().replace(/\s+/g, ' ')].join('|').toLowerCase(); }
+function mergeable(a) { return ['Submitted', 'Pending Connection', 'Connected'].indexOf(a.status) >= 0; }
+function mergeMembers(a) { if (!a || !a.merge) return []; return S.apps.filter(function (x) { return x.merge && x.merge.groupId === a.merge.groupId; }).sort(function (x, y) { return (x.id === x.merge.mainId ? -1 : 0) - (y.id === y.merge.mainId ? -1 : 0) || String(x.appNo).localeCompare(String(y.appNo)); }); }
+function mergeMain(a) { var m = mergeMembers(a); return m.find(function (x) { return x.id === x.merge.mainId; }) || m[0] || a; }
+function isMain(a) { return !!(a && a.merge && a.merge.mainId === a.id); }
+function mergeCandidates(a) { return S.apps.filter(function (x) { return x.id !== a.id && mergeable(x) && ownerKey(x) === ownerKey(a) && locKey(x.location) === locKey(a.location); }); }
+function connectedMembers(a) { return mergeMembers(a).filter(function (x) { return x.status === 'Connected'; }); }
+function mergeTag(a) { if (!a.merge) return ''; return isMain(a) ? '<span class="badge b-pri" title="Main application of a merged group">⧉ Main · ' + mergeMembers(a).length + ' merged</span>' : '<span class="badge b-info" title="Merged — billed with the main application">⧉ Merged → ' + esc(mergeMain(a).appNo) + '</span>'; }
 function OFF() { try { return JSON.parse(localStorage.getItem('tbm_officer2') || '{}'); } catch (e) { return {}; } }
 function officer() { return OFF().name || ''; }
 function team() { return OFF().team || 'Front Office'; }
@@ -732,7 +742,8 @@ function newApplication() {
     location: { atoll: '', island: '', islandOther: '', address: '', landmark: '', phase: 'Single' },
     contact: { name: '', phone: '', email: '' },
     docs: [], removedDocs: [], reqConnDate: '', reqConnTime: '', reqDiscDate: '', remarks: '',
-    deposit: { required: true, amount: depositFor('Single') }, depReq: 'Yes', voidReq: false, voidBy: '', depositWaiver: null, surveyReq: 'No', kvaChg: 'No'
+    deposit: { required: true, amount: depositFor('Single') }, depReq: 'Yes', voidReq: false, voidBy: '', depositWaiver: null, surveyReq: 'No', kvaChg: 'No',
+    extra: { Single: 0, Three: 0 }, mergeExtra: true   /* additional forms with the same information, one per extra board */
   };
   WSTEP = 0; openWizard();
 }
@@ -824,7 +835,7 @@ function renderWz() {
       fld('Installation Premises', 'location.address', { req: 1, cls: 'span2', ph: 'House / plot / building name, road / lot no' }) +
       fld('Required board phase', 'location.phase', { options: [['Single', 'Single phase'], ['Three', 'Three phase']], ro: locked }) + '<div id="wz-boards" class="field"></div>' +
       fld('Allocated tariff category', 'tariffId', { req: 1, options: tariffOptions(W.tariffId), hint: 'Electricity usage is billed on this category’s band rates. Only active categories are listed (Settings → Electricity tariff categories).' }) + '<div id="wz-tariff" class="field span2"></div>' +
-      fld('Landmark / notes for technical team', 'location.landmark', { area: 1, cls: 'span2' }) + '</div>';
+      fld('Landmark / notes for technical team', 'location.landmark', { area: 1, cls: 'span2' }) + '</div>' + (W.isNew ? extraFormsHtml() : '');
   } else if (WSTEP === 2) {
     h = '<div class="flex" style="margin-bottom:12px"><button class="btn sm" onclick="W.contact.name=W.customer.name;W.contact.phone=W.customer.phone;W.contact.email=W.customer.email;renderWz()">Same as applicant</button><span class="hint">Person the technical team should contact on site</span></div>' +
       '<div class="grid g3">' + fld('Contact person name', 'contact.name', { req: 1 }) + fld('Contact phone', 'contact.phone', { req: 1, type: 'tel' }) + fld('Email', 'contact.email', { type: 'email', ph: 'name@example.com' }) + '</div>';
