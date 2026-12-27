@@ -311,7 +311,7 @@ function expressDue(a) { return a && a.express && OPEN_ST.indexOf(a.status) >= 0
 function depositDue(a) { return a && a.deposit && a.deposit.status === 'Pending' && OPEN_ST.indexOf(a.status) >= 0 ? +a.deposit.amount || 0 : 0; }
 /* the express charge is not collected on its own: it goes on the final bill, which the deposit pays (first bill when no deposit is held) */
 function collectDue(a) { return depositDue(a); }
-function expressTotal(a) { var x = a.connection && a.connection.expressExtra; return r2((a.express ? +a.express.paid || 0 : 0) + (x ? +x.amount || 0 : 0)); }
+function expressTotal(a) { var x = a.connection && a.connection.expressExtra; return x ? r2(x.amount) : 0; }
 function expressHow(a) { return a.deposit && a.deposit.required ? 'deducted from the deposit' : 'added to the first bill'; }
 function expressText(x) { return x && +x.amount > 0 ? money(x.amount) + ' — ' + x.reason : 'None' + (x && x.reason ? ' — ' + x.reason : ''); }
 /* ---------- MERGED APPLICATIONS: same owner + same location, one main application, billed as one bill ---------- */
@@ -536,7 +536,7 @@ function computeBill(app, to, readingTo, isFinal) {
   var days = diffDays(from, to); if (days < 0) days = 0; if (first) days = Math.max(1, days);
   var lines = [];
   if (first) lines.push({ desc: 'Connection charge', qty: 1, unit: '', rate: +c.connCharge || 0 });
-  if (c.expressExtra && +c.expressExtra.amount > 0 && (c.expressExtra.viaDeposit ? isFinal : first)) lines.push({ desc: 'Express charge' + (c.expressExtra.viaDeposit ? ' (deducted from the deposit)' : '') + ' – ' + c.expressExtra.reason, qty: 1, unit: '', rate: +c.expressExtra.amount });
+  if (c.expressExtra && +c.expressExtra.amount > 0 && (c.expressExtra.viaDeposit ? isFinal : first)) lines.push({ desc: 'Express charge – ' + c.expressExtra.reason, qty: 1, unit: '', rate: +c.expressExtra.amount });
   if (days > 0) lines.push({ desc: 'Board rent – ' + c.boardName + ' (' + c.phase + ' phase)', qty: days, unit: 'days', rate: +c.dailyRent || 0 });
   if (c.kva && +c.kva.daily > 0 && days > 0) lines.push({ desc: 'kVA rent – ' + (c.kva.amps ? c.kva.amps + ' A (' + c.kva.kva + ' kVA)' : c.kva.kva + ' kVA') + ' × ' + money(c.kva.rate) + '/kVA/day', qty: days, unit: 'days', rate: +c.kva.daily });
   (c.boxes || []).forEach(function (bx) {
@@ -1220,7 +1220,7 @@ function viewApp(id) {
   var body = tl + hold + workOrderHtml(a) + conn + handoverHtml(a) +
     '<div class="grid g2"><div class="sec"><h3>Applicant</h3><dl class="kv"><dt>Applicant / Responsible</dt><dd>' + esc(a.customer.name) + '</dd><dt>ID / Reg</dt><dd>' + esc(a.customer.idNo) + '</dd><dt>Phone</dt><dd>' + esc(a.customer.phone) + '</dd><dt>Email</dt><dd>' + esc(a.customer.email || '—') + '</dd><dt>Require deposit</dt><dd>' + esc(depReqText(a)) + '</dd>' + (acc ? '<dt>Utility account</dt><dd>' + link(acc.accountNo, 'viewAccount', acc.id) + '</dd>' : '') + '</dl></div>' +
     '<div class="sec"><h3>Location, tariff &amp; contact</h3><dl class="kv"><dt>Installation Premises</dt><dd>' + esc(a.location.address) + '</dd><dt>Island</dt><dd>' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</dd><dt>Phase</dt><dd>' + a.location.phase + ' phase</dd><dt>Tariff category</dt><dd><b>' + esc(getTariff(a.tariffId).name) + '</b></dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + (a.contact.email ? '<br>' + esc(a.contact.email) : '') + '</dd>' + (a.location.landmark ? '<dt>Landmark</dt><dd>' + esc(a.location.landmark) + '</dd>' : '') + '</dl></div>' +
-    '<div class="sec"><h3>Requested dates</h3><dl class="kv"><dt>Form submitted</dt><dd>' + (function () { var sb = submittedOf(a); return fmtDate(sb.date) + ' ' + sb.time + ' <span class="hint">Maldives time' + (sb.src === 'network' ? ' · network' : '') + '</span>'; })() + '</dd><dt>Connection</dt><dd>' + fmtDate(a.reqConnDate) + '</dd>' + (a.express ? '<dt>Express charge</dt><dd>' + (+a.express.amount > 0 ? '<b>' + money(a.express.amount) + '</b> · ' + (expressDue(a) > 0 || a.connection && a.connection.expressExtra ? expressHow(a) : +a.express.paid > 0 ? '<span class="badge b-ok">Paid</span>' : 'not charged') + '<div class="hint">' + esc(a.express.reason) + '</div>' : 'None <span class="hint">' + esc(a.express.reason || '') + '</span>') + (a.connection && a.connection.expressExtra ? '<div class="hint">' + money(a.connection.expressExtra.amount) + (a.connection.expressExtra.viaDeposit ? ' on the final bill, paid from the deposit' : ' on the first bill') + '</div>' : '') + '</dd>' : '') + '<dt>Disconnection</dt><dd>' + fmtDate(a.reqDiscDate) + '</dd><dt>Duration</dt><dd>' + (a.reqConnDate && a.reqDiscDate ? diffDays(a.reqConnDate, a.reqDiscDate) + ' days' : '—') + '</dd></dl></div>' +
+    '<div class="sec"><h3>Requested dates</h3><dl class="kv"><dt>Form submitted</dt><dd>' + (function () { var sb = submittedOf(a); return fmtDate(sb.date) + ' ' + sb.time + ' <span class="hint">Maldives time' + (sb.src === 'network' ? ' · network' : '') + '</span>'; })() + '</dd><dt>Connection</dt><dd>' + fmtDate(a.reqConnDate) + '</dd>' + (a.express ? '<dt>Express charge</dt><dd>' + (+a.express.amount > 0 ? '<b>' + money(a.express.amount) + '</b> · ' + (expressDue(a) > 0 || a.connection && a.connection.expressExtra ? expressHow(a) : +a.express.paid > 0 ? 'receipt ' + esc((a.express.receipts || []).join(', ')) : 'not charged') + '<div class="hint">' + esc(a.express.reason) + '</div>' : 'None <span class="hint">' + esc(a.express.reason || '') + '</span>') + (a.connection && a.connection.expressExtra ? '<div class="hint">' + money(a.connection.expressExtra.amount) + (a.connection.expressExtra.viaDeposit ? ' on the final bill' : ' on the first bill') + '</div>' : '') + '</dd>' : '') + '<dt>Disconnection</dt><dd>' + fmtDate(a.reqDiscDate) + '</dd><dt>Duration</dt><dd>' + (a.reqConnDate && a.reqDiscDate ? diffDays(a.reqConnDate, a.reqDiscDate) + ' days' : '—') + '</dd></dl></div>' +
     '<div class="sec"><h3>Deposit ' + depositBadge(a.deposit) + '</h3><dl class="kv"><dt>Amount</dt><dd>' + (a.deposit.required ? money(a.deposit.amount) : '—') + '</dd><dt>Receipt</dt><dd>' + esc(a.deposit.receiptNo || '—') + '</dd>' + (a.deposit.adjusted ? '<dt>Adjusted to bills</dt><dd>' + money(a.deposit.adjusted) + '</dd>' : '') + (a.deposit.required && a.deposit.status !== 'Pending' ? '<dt>Balance</dt><dd>' + money(a.deposit.balance) + '</dd>' : '') + (a.deposit.refundBank ? '<dt>Refund to</dt><dd>' + esc(a.deposit.refundBank.accountName || '—') + '<br><span class="hint">' + esc(a.deposit.refundBank.bankName || '') + ' · ' + esc(a.deposit.refundBank.accountNo || '') + '</span></dd>' : '') + '</dl></div></div>' +
     mergeHtml(a) + '<div class="sec"><h3>Documents</h3>' + docs + '</div>' + kvaReqHtml(a) + surveyHtml(a) + connExtrasHtml(a) + boxDepHtml(a) + servicesHtml(a) + damageHtml(a) + billsH + paysH + refH + (a.remarks ? '<div class="sec"><h3>Remarks</h3>' + esc(a.remarks) + '</div>' : '') +
     '<div class="sec"><h3>Activity</h3>' + (log || '<span class="muted">—</span>') + '</div>';
@@ -1298,7 +1298,15 @@ var FWD_ST = ['Work Order', 'Pending Connection', 'Connected'];         // forwa
 var CANCEL_REASONS = ['Service cannot be provided at this location', 'Site not ready / no access', 'No board available for the requested dates', 'Required documents or permission not provided', 'Quotation not accepted', 'Requested by customer', 'Duplicate or wrong entry', 'Other'];
 function woNo(a) { return String(a.appNo || '').replace(/^TB/, 'WO'); }  // one work order per application, same number
 /* records saved before the Work Order module existed: place them at the right stage */
+/* express charges collected separately before: the money is held with the deposit and the charge goes on the final bill like the others */
+function foldExpress(a) {
+  var p = a && a.express ? +a.express.paid || 0 : 0; if (!(p > 0) || !a.deposit || a.deposit.status !== 'Held' || OPEN_ST.concat('Connected').indexOf(a.status) < 0) return;
+  a.deposit.paid = r2((+a.deposit.paid || 0) + p); a.deposit.balance = r2((+a.deposit.balance || 0) + p); a.express.paid = 0; a.express.movedToDeposit = r2((+a.express.movedToDeposit || 0) + p);
+  var c = a.connection; if (a.status === 'Connected' && c) { var x = c.expressExtra, billed = x && !x.viaDeposit && a.billedUpTo; c.expressExtra = { amount: r2(p + (x && !billed ? +x.amount || 0 : 0)), reason: a.express.reason || (x && x.reason) || '', viaDeposit: true }; }
+  (a.log = a.log || []).push({ at: a.updatedAt || 0, by: 'System', text: 'Express charge ' + money(p) + ' collected separately is now held with the deposit; it is deducted on the final bill' });
+}
 function normApp(a) {
+  foldExpress(a);
   if (!a || a.workOrder) return a;
   if (a.status === 'Pending Connection' && !a.pendingConn && collectDue(a) > 0) { a.status = 'Submitted'; return a; }
   if (['Pending Connection', 'Connected', 'Disconnected', 'Closed'].indexOf(a.status) >= 0) a.workOrder = { no: woNo(a), legacy: true, at: a.createdAt || 0, by: '' };
@@ -1432,20 +1440,21 @@ function extendable(a) { return FWD_ST.indexOf(a.status) >= 0 && !!extBase(a) &&
 function extendModal(id) {
   var a = getApp(id); if (!a || !extendable(a)) return toast('Set the connection and disconnection dates first', true);
   var grp = woGroup(a).filter(extendable);
-  C = { appId: id, sel: {}, discDate: extCur(a), requestedBy: a.customer.name, reason: '' }; grp.forEach(function (x) { C.sel[x.id] = true; });
+  var ko = grp.length > 1 ? keepOptions(grp) : []; C = { appId: id, sel: {}, keep: '', discDate: extCur(a), requestedBy: a.customer.name, reason: '' }; grp.forEach(function (x) { C.sel[x.id] = true; });
   openModal('Extend connection', '<div class="sub" style="margin-bottom:12px">' + esc(a.customer.name) + ' · ' + esc(siteText(a.location)) + '</div><div class="tw"><table><thead><tr>' + (grp.length > 1 ? '<th></th>' : '') + '<th>Work order</th><th>Board</th><th>' + (a.connection ? 'Connected' : 'Connection') + '</th><th>Disconnection now</th><th>Latest allowed</th><th>New duration</th></tr></thead><tbody>' + grp.map(function (x) {
       return '<tr>' + (grp.length > 1 ? '<td><input type="checkbox" style="width:auto" data-k="sel.' + x.id + '"></td>' : '') + '<td><b>' + esc(woNo(x)) + '</b></td><td>' + (x.connection ? esc(x.connection.boardName) : x.location.phase + ' phase') + '</td><td>' + fmtDate(extBase(x)) + '</td><td>' + fmtDate(extCur(x)) + '</td><td>' + fmtDate(extMax(x)) + '</td><td id="ex-' + x.id + '"></td></tr>';
-    }).join('') + '</tbody></table></div><div class="flex mt"><span class="hint">Extend by</span>' + [7, 14, 30].map(function (n) { return '<button class="btn sm" onclick="extQuick(' + n + ')">+' + n + ' days</button>'; }).join('') + '<button class="btn sm" onclick="extQuick(0)">To the maximum</button></div>' +
+    }).join('') + '</tbody></table></div>' + (ko.length ? '<div class="mt">' + fld('Which boards?', 'keep', { options: [['', 'All ticked boards']].concat(ko.map(function (o) { return [o[0], 'Keep only ' + o[1]]; })), hint: 'Keeping one: the other boards are disconnected on their own date, and the kept board is billed separately. It must have a meter.' }) + '</div>' : '') + '<div class="flex mt"><span class="hint">Extend by</span>' + [7, 14, 30].map(function (n) { return '<button class="btn sm" onclick="extQuick(' + n + ')">+' + n + ' days</button>'; }).join('') + '<button class="btn sm" onclick="extQuick(0)">To the maximum</button></div>' +
     '<div class="grid g2 mt">' + fld('New disconnection date', 'discDate', { type: 'date', req: 1, hint: 'An earlier date shortens the rental.' }) + fld('Requested by', 'requestedBy') + fld('Reason', 'reason', { req: 1, cls: 'span2' }) + '</div><div id="ex-note"></div><div class="err mt" id="ex-err"></div>',
     { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="ex-save" onclick="saveExtend()">Save new date</button>' });
   bindInputs(topModal(), C, extCalc); extCalc();
 }
 function extSel() { return Object.keys(C.sel).filter(function (k) { return C.sel[k]; }).map(getApp).filter(Boolean); }
 function extQuick(n) {
-  var l = extSel(); if (!l.length) return; var max = l.map(extMax).sort()[0], d = n ? addDays(extCur(getApp(C.appId)), n) : max;
+  var l = extSel(); if (!l.length) return; var max = l.map(extMax).sort()[0], d = n ? addDays(extCur(l[0]), n) : max;
   C.discDate = d > max ? max : d; M('[data-k="discDate"]').value = C.discDate; extCalc();
 }
-function extCalc() {
+function extCalc(k) {
+  if (k === 'keep') Object.keys(C.sel).forEach(function (i) { C.sel[i] = !C.keep || C.keep === i; var cb = M('[data-k="sel.' + i + '"]'); if (cb) { cb.checked = C.sel[i]; cb.disabled = !!C.keep; } });
   var st = S.settings, late = false;
   woGroup(getApp(C.appId)).filter(extendable).forEach(function (x) {
     var el = M('#ex-' + x.id); if (!el) return; if (!C.sel[x.id]) { el.innerHTML = '<span class="muted">no change</span>'; return; }
@@ -1454,9 +1463,16 @@ function extCalc() {
   });
   M('#ex-note').innerHTML = late ? '<div class="pill-note info">Rentals over ' + st.billAlertDays + ' days get an interim meter reading and bill from the Billing Team.</div>' : '';
 }
+function extendRecord(x, to, reason, by) {
+  var from = extCur(x), n = diffDays(from, to); if (!n) return;
+  x.extensions = (x.extensions || []).concat([{ from: from, to: to, days: n, requestedBy: by, reason: reason, by: officer() || 'Staff', at: Date.now() }]);
+  if (x.connection) x.disconnection.scheduledDate = to; else { x.reqDiscDate = to; if (x.pendingConn) x.pendingConn.discDate = to; }
+  logEntry(x, (n > 0 ? 'Connection extended by ' + n + ' day(s)' : 'Disconnection brought forward by ' + (-n) + ' day(s)') + ': ' + fmtDate(from) + ' → ' + fmtDate(to) + ' (' + reason + ')');
+}
 async function saveExtend() {
   var err = M('#ex-err'), l = extSel(), t = today();
   if (!l.length) return err.textContent = 'Tick at least one board.';
+  if (C.keep && !hasMeter(l[0].connection)) return err.textContent = 'Only a board with a meter can be kept.';
   if (!C.discDate) return err.textContent = 'Enter the new disconnection date.';
   if (!String(C.reason).trim()) return err.textContent = 'Enter the reason.';
   for (var i = 0; i < l.length; i++) {
@@ -1467,22 +1483,20 @@ async function saveExtend() {
   l = l.filter(function (x) { return extCur(x) !== C.discDate; }); if (!l.length) return err.textContent = 'The date is the same as now.';
   M('#ex-save').disabled = true;
   var items = l.map(function (x0) {
-    var x = clone(x0), from = extCur(x), n = diffDays(from, C.discDate);
-    x.extensions = (x.extensions || []).concat([{ from: from, to: C.discDate, days: n, requestedBy: String(C.requestedBy || '').trim(), reason: String(C.reason).trim(), by: officer() || 'Staff', at: Date.now() }]);
-    if (x.connection) x.disconnection.scheduledDate = C.discDate; else { x.reqDiscDate = C.discDate; if (x.pendingConn) x.pendingConn.discDate = C.discDate; }
-    logEntry(x, (n > 0 ? 'Connection extended by ' + n + ' day(s)' : 'Disconnection brought forward by ' + (-n) + ' day(s)') + ': ' + fmtDate(from) + ' → ' + fmtDate(C.discDate) + ' (' + String(C.reason).trim() + ')'); return ['apps', x];
+    var x = clone(x0); extendRecord(x, C.discDate, String(C.reason).trim(), String(C.requestedBy || '').trim()); return ['apps', x];
   });
+  if (C.keep) { var kx = items[0][1]; if (kx.merge) { items = items.concat(leaveMerge([kx], kx.connection.boardName + ' kept by the customer').map(function (y) { return ['apps', y]; })); logEntry(kx, 'Customer keeps only this board — no longer merged, billed on its own'); } }
   try { await saveMany(items); closeModal(); toast('Disconnection date is now ' + fmtDate(C.discDate) + (l.length > 1 ? ' for ' + l.length + ' boards' : '')); } catch (e) { M('#ex-save').disabled = false; }
 }
 
 /* ----- cancel ----- */
 /* applications leaving a merge: the remaining ones keep a valid main application, or the merge ends */
-function leaveMerge(list) {
+function leaveMerge(list, why) {
   var ids = list.map(function (x) { return x.id; }), gs = {}, extra = [];
   list.forEach(function (x) { if (x.merge) { gs[x.merge.groupId] = 1; delete x.merge; } });
   Object.keys(gs).forEach(function (g) {
     var rest = S.apps.filter(function (y) { return y.merge && y.merge.groupId === g && ids.indexOf(y.id) < 0; }).map(function (y) { return clone(y); });
-    if (rest.length === 1) { delete rest[0].merge; logEntry(rest[0], 'Merge ended (other application cancelled) — billed on its own'); extra = extra.concat(rest); }
+    if (rest.length === 1) { delete rest[0].merge; logEntry(rest[0], 'Merge ended (' + (why || 'other application cancelled') + ') — billed on its own'); extra = extra.concat(rest); }
     else if (rest.length > 1 && !rest.some(function (y) { return y.id === y.merge.mainId; })) { var m = rest.find(function (y) { return y.status === 'Connected'; }) || rest[0]; rest.forEach(function (y) { y.merge.mainId = m.id; }); logEntry(m, 'Became the main application of the merge'); extra = extra.concat(rest); }
   });
   return extra;
@@ -1610,26 +1624,31 @@ function boardCharges(x) {
   if (+c.excessLength > 0) f(day, 'Excess cable (' + c.excessLength + ' m)', c.excessLength * c.cableRate);
   (c.boxes || []).forEach(function (b) { var q = +b.qty || 1, n = q + ' × ' + b.name; f(once, 'Connection — ' + n, b.connCharge * q); f(day, 'Rent — ' + n, b.dailyRent * q); f(once, 'Disconnection — ' + n, b.discCharge * q); });
   (x.addServices || []).forEach(function (s) { f(once, s.name, s.amount); });
-  var ex = expressTotal(x); f(once, 'Express charge' + (ex > 0 && c.expressExtra ? c.expressExtra.viaDeposit ? ' (deducted from the deposit)' : ' (on the first bill)' : ' (already paid)'), ex);
+  f(once, 'Express charge', expressTotal(x));
   f(once, 'Disconnection charge', c.discCharge);
   var t1 = sum(once, function (r) { return r.a; }), t2 = sum(day, function (r) { return r.a; }), prev = 0, t = getTariff(x.tariffId);
   return { once: once, day: day, days: days, total: r2(t1 + t2 * days), deposit: x.deposit.required ? +x.deposit.balance || 0 : 0, gstPct: +S.settings.gstPct || 0,
     tariff: hasMeter(c) ? { name: t.name, bands: t.bands.slice().sort(function (a, b) { return (a.upto === '' ? Infinity : +a.upto) - (b.upto === '' ? Infinity : +b.upto); }).map(function (b) { var l = bandLabel(prev, b.upto); if (b.upto !== '') prev = +b.upto; return { l: l, r: +b.rate }; }) } : null };
 }
-/* works in the form, the saved view and the printed document */
+/* charges of all boards combined: one row per charge, one column per phase */
+function chargeName(d) {
+  var m = /^(Connection|Rent|Disconnection) — /.exec(d); if (m) return 'Additional box ' + m[1].toLowerCase();
+  return String(d).replace(/^(Express charge|kVA rent|Excess cable) \(.*\)$/, '$1');
+}
 function chargesHtml(boards) {
   var l = boards.filter(function (b) { return b.charges; }); if (!l.length) return '';
-  var td = '<td class="r num">', h = '<table><thead><tr><th>Charge</th><th class="r num">Rate</th><th class="r num">For the planned period</th></tr></thead><tbody>', tar = {};
+  var cols = ['Single', 'Three'].map(function (p) { return { p: p, n: l.filter(function (b) { return b.phase === p; }).length }; }).filter(function (c) { return c.n; }), rows = [], tar = {}, days = [];
   l.forEach(function (b) {
-    var c = b.charges; if (c.tariff) tar[c.tariff.name] = c.tariff;
-    h += '<tr><td colspan="3" style="background:#f3f6fb"><b>' + esc(b.boardName) + '</b> · ' + b.phase + ' phase · ' + esc(b.appNo) + ' · ' + c.days + ' days</td></tr>' +
-      c.once.map(function (r) { return '<tr><td>' + esc(r.d) + '</td>' + td + '</td>' + td + money(r.a) + '</td></tr>'; }).join('') +
-      c.day.map(function (r) { return '<tr><td>' + esc(r.d) + '</td>' + td + money(r.a) + ' / day</td>' + td + money(r2(r.a * c.days)) + '</td></tr>'; }).join('') +
-      '<tr><td><b>Total ' + esc(b.boardName) + '</b>' + (c.deposit ? ' <small>· deposit held ' + money(c.deposit) + '</small>' : '') + '</td>' + td + '</td>' + td + '<b>' + money(c.total) + '</b></td></tr>';
+    var c = b.charges; if (c.tariff) tar[c.tariff.name] = c.tariff; if (days.indexOf(c.days) < 0) days.push(c.days);
+    var add = function (r, daily) { var n = chargeName(r.d), o = rows.find(function (x) { return x.n === n; }); if (!o) rows.push(o = { n: n, daily: daily, a: { Single: 0, Three: 0 }, r: { Single: 0, Three: 0 } }); o.a[b.phase] = r2(o.a[b.phase] + (daily ? r.a * c.days : r.a)); if (daily) o.r[b.phase] = r2(o.r[b.phase] + r.a); };
+    c.once.forEach(function (r) { add(r, false); }); c.day.forEach(function (r) { add(r, true); });
   });
-  if (l.length > 1) h += '<tr class="tot"><td><b>Total for ' + l.length + ' boards</b></td>' + td + '</td>' + td + '<b>' + money(sum(l, function (b) { return b.charges.total; })) + '</b></td></tr>';
-  h += '</tbody></table>'; var g = l[0].charges.gstPct;
-  return h + '<div style="font-size:12px;margin-top:8px">' + Object.keys(tar).map(function (k) { return '<div><b>Electricity used is billed separately</b> — ' + esc(k) + ' tariff, per unit (bands per 30 days): ' + tar[k].bands.map(function (b) { return esc(b.l) + ' = ' + money(b.r); }).join('; ') + '</div>'; }).join('') + (g ? '<div>GST ' + g + '% is added on the bill.</div>' : '') + '<div>Daily charges run until the board is disconnected.</div></div>';
+  var ord = ['Connection charge', 'Board rent', 'kVA rent', 'Excess cable', 'Express charge', 'Disconnection charge'], ix = function (r) { var i = ord.indexOf(r.n); return i < 0 ? 4.5 : i; }; rows.sort(function (x, y) { return ix(x) - ix(y); });
+  var td = '<td class="r num">', both = cols.length > 1, line = function (n, f, sub, tag) { var t = tag || 'span'; return '<td><' + t + '>' + n + '</' + t + '></td>' + cols.map(function (c) { return td + '<' + t + '>' + (f(c.p) ? money(f(c.p)) : '—') + '</' + t + '>' + (sub && sub(c.p) ? '<br><small class="muted">' + money(sub(c.p)) + ' / day</small>' : '') + '</td>'; }).join('') + (both ? td + '<b>' + money(sum(cols, function (c) { return f(c.p); })) + '</b></td>' : ''); };
+  var tot = function (k) { return function (p) { return sum(l.filter(function (b) { return b.phase === p; }), function (b) { return b.charges[k]; }); }; }, g = l[0].charges.gstPct;
+  return '<table><thead><tr><th>Charge</th>' + cols.map(function (c) { return '<th class="r num">' + c.p + ' phase × ' + c.n + '</th>'; }).join('') + (both ? '<th class="r num">Total</th>' : '') + '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + line(esc(r.n), function (p) { return r.a[p]; }, r.daily ? function (p) { return r.r[p]; } : null) + '</tr>'; }).join('') +
+    '<tr style="background:#f3f6fb">' + line('Total for ' + l.length + ' board' + (l.length > 1 ? 's' : ''), tot('total'), null, 'b') + '</tr>' + (sum(l, function (b) { return b.charges.deposit; }) ? '<tr>' + line('Deposit paid', tot('deposit')) + '</tr>' : '') + '</tbody></table>' +
+    '<div style="font-size:12px;margin-top:8px"><div>Daily charges are for ' + (days.length === 1 ? days[0] + ' days' : 'each board’s planned days') + ' and run until disconnection. The deposit is used to pay the final bill.</div>' + Object.keys(tar).map(function (k) { return '<div><b>Electricity used is billed separately</b> — ' + esc(k) + ' tariff, per unit (bands per 30 days): ' + tar[k].bands.map(function (b) { return esc(b.l) + ' = ' + money(b.r); }).join('; ') + '</div>'; }).join('') + (g ? '<div>GST ' + g + '% is added on the bill.</div>' : '') + '</div>';
 }
 function lastHandover(a) { var h = a.handovers || []; return h[h.length - 1]; }
 /* needed when connected and not handed over, or the meter was changed since */
@@ -2089,40 +2108,55 @@ async function saveConnect() {
   } catch (e) { console.error(e); err.textContent = e.message; M('#c-save').disabled = false; }
 }
 /* ----- Disconnect, final bill & deposit settlement ----- */
+/* ----- Disconnect: one list for all connected boards of a merge, DC reading per board ----- */
+function dcMembers() { var a = getApp(C.appId); return a.merge && connectedMembers(a).length > 1 ? connectedMembers(a) : [a]; }
+function dcGoing() { return dcMembers().filter(function (x) { return C.gon[x.id] && C.keep !== x.id; }); }
+function noReadingFld() { return '<div class="field"><label>Meter reading</label><div class="hint" style="padding:10px 0">No meter on this board — no reading needed.</div></div>'; }
+function keepOptions(list) { return list.filter(function (x) { return x.connection && hasMeter(x.connection); }).map(function (x) { return [x.id, x.connection.boardName + ' · ' + x.connection.phase + ' phase · ' + x.appNo]; }); }
 function disconnectModal(id) {
   var a = getApp(id); if (!a || a.status !== 'Connected') return;
-  var t = today();
-  var others = a.merge ? connectedMembers(a).filter(function (x) { return x.id !== a.id; }) : [];
-  C = { appId: id, date: t < a.connection.date ? a.connection.date : t, reading: hasMeter(a.connection) ? '' : +a.lastReading || 0, technician: officer(), remarks: '', gon: {}, gr: {} };
-  others.forEach(function (x) { C.gon[x.id] = true; C.gr[x.id] = hasMeter(x.connection) ? '' : +x.lastReading || 0; if (x.connection.date > C.date) C.date = x.connection.date; });
-  var body = damageNote(a) + '<div class="sec"><dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>Board</dt><dd>' + esc(a.connection.boardName) + ' · ' + meterLbl(a.connection) + '</dd><dt>Tariff</dt><dd>' + esc(getTariff(a.tariffId).name) + '</dd><dt>Connected</dt><dd>' + fmtDate(a.connection.date) + (hasMeter(a.connection) ? ' · start reading ' + a.connection.reading : '') + '</dd><dt>Last billed</dt><dd>' + (a.billedUpTo ? fmtDate(a.billedUpTo) + (hasMeter(a.connection) ? ' · reading ' + a.lastReading : '') : 'Not billed yet') + '</dd><dt>Deposit</dt><dd>' + depositBadge(a.deposit) + ' ' + (a.deposit.required ? money(a.deposit.balance) : '') + '</dd></dl></div>' +
-    '<div class="grid g2">' + fld('Disconnection date', 'date', { type: 'date', req: 1, max: t }) + (hasMeter(a.connection) ? fld('Final meter reading', 'reading', { type: 'number', req: 1, step: 'any', min: a.lastReading }) : noReadingFld()) + fld('Technician', 'technician', { req: 1 }) + fld('Remarks', 'remarks') + '</div>' +
-    (others.length ? '<div class="sec mt" style="border-color:#c7d2fe;background:#f5f7ff"><h3>⧉ Merged applications — disconnect together, one bill</h3><div class="hint" style="margin-bottom:8px">This application is merged with main ' + esc(mergeMain(a).appNo) + '. Tick the other boards being disconnected now and enter their final readings — all final bills are issued as <b>one bill</b>. Untick boards that stay connected.</div><div class="tw"><table><thead><tr><th></th><th>Application</th><th>Board / meter</th><th class="num">Last reading</th><th>Final reading</th><th class="num">Final bill</th></tr></thead><tbody>' +
-      others.map(function (x) { return '<tr><td><input type="checkbox" data-k="gon.' + x.id + '" style="width:auto"></td><td>' + esc(x.appNo) + (isMain(x) ? ' <span class="badge b-pri">Main</span>' : '') + '</td><td>' + esc(x.connection.boardName) + '<div class="hint">' + x.connection.phase + ' · ' + esc(x.connection.meterNo) + '</div></td><td class="num">' + (hasMeter(x.connection) ? x.lastReading + '</td><td><input type="number" step="any" min="' + x.lastReading + '" data-k="gr.' + x.id + '" style="max-width:140px">' : '—</td><td><span class="hint">No meter</span>') + '</td><td class="num" id="dg-' + x.id + '">—</td></tr>'; }).join('') +
-      '</tbody></table></div><div class="calc mt" id="dg-sum"></div></div>' : '') +
-    '<h3 class="mt">Final bill' + (others.length ? ' — ' + esc(a.appNo) : '') + '</h3><div class="calc" id="d-calc"></div><div id="d-set"></div><div id="d-err" class="err mt"></div>';
-  openModal(others.length ? 'Disconnect board — merged applications' : 'Disconnect board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn warn" id="d-save" onclick="saveDisconnect()">Disconnect &amp; create final bill</button>' });
-  bindInputs(topModal(), C, updateDiscCalc); updateDiscCalc();
+  var t = today(); C = { appId: id, date: t, technician: officer(), remarks: '', gon: {}, gr: {}, keep: '', keepDate: '', keepReason: '' };
+  var mem = dcMembers(), multi = mem.length > 1, ko = keepOptions(mem);
+  mem.forEach(function (x) { C.gon[x.id] = true; C.gr[x.id] = hasMeter(x.connection) ? '' : +x.lastReading || 0; if (x.connection.date > C.date) C.date = x.connection.date; });
+  var head = '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(a.customer.name) + '</dd><dt>Premises</dt><dd>' + esc(siteText(a.location)) + '</dd>' + (multi ? '' : '<dt>Board</dt><dd>' + esc(a.connection.boardName) + ' · ' + meterLbl(a.connection) + ' · ' + esc(a.appNo) + '</dd><dt>Connected</dt><dd>' + fmtDate(a.connection.date) + '</dd><dt>Last billed</dt><dd>' + (a.billedUpTo ? fmtDate(a.billedUpTo) : 'Not billed yet') + '</dd><dt>Deposit</dt><dd>' + depositBadge(a.deposit) + ' ' + (a.deposit.required ? money(a.deposit.balance) : '') + '</dd>') + '</dl></div>';
+  var inp = function (x) { return '<input type="number" step="any" min="' + x.lastReading + '" data-k="gr.' + x.id + '" aria-label="DC reading ' + esc(x.connection.boardName) + '" style="min-width:110px">'; };
+  var body = (multi ? '' : damageNote(a)) + head + '<div class="grid g3">' + fld('Disconnection date', 'date', { type: 'date', req: 1, max: t }) + fld('Technician', 'technician', { req: 1 }) + fld('Remarks', 'remarks') + '</div>' +
+    (multi ? '<h3 class="mt">Boards — enter the DC reading</h3><div class="tw"><table><thead><tr><th></th><th>Board</th><th>DC reading</th><th>Meter</th><th class="num">Units</th><th class="num">Final bill</th></tr></thead><tbody>' + mem.map(function (x) {
+        return '<tr id="dr-' + x.id + '"><td><input type="checkbox" data-k="gon.' + x.id + '" style="width:auto" aria-label="Disconnect ' + esc(x.connection.boardName) + '"></td><td style="white-space:nowrap"><b>' + esc(x.connection.boardName) + '</b> <span class="hint">' + x.connection.phase + '</span><div class="hint">' + esc(x.appNo) + '</div>' + dmgFlag(x) + svcFlag(x) + '</td><td>' + (hasMeter(x.connection) ? inp(x) + '<div class="hint">Last reading ' + x.lastReading + '</div>' : '<span class="hint">Not needed</span>') + '</td><td>' + esc(x.connection.meterNo) + '</td><td class="num" id="du-' + x.id + '"></td><td class="num" id="dg-' + x.id + '"></td></tr>';
+      }).join('') + '</tbody></table></div><div class="hint mt">Untick a board that is not being disconnected today. Report any damage before disconnecting.</div>' +
+      '<div class="sec mt"><h3>Keep one board connected</h3>' + (ko.length ? '<div class="grid g3">' + fld('Board to keep', 'keep', { options: [['', 'None — disconnect all ticked boards']].concat(ko), hint: 'Only boards with a meter can be kept.' }) + '<div class="field" id="dk-date">' + fld('Extend until', 'keepDate', { type: 'date', req: 1 }) + '<div class="hint" id="dk-max"></div></div><div id="dk-reason">' + fld('Reason', 'keepReason', { ph: 'Optional' }) + '</div></div>' : '<div class="hint">None of these boards has a meter, so none can be kept on its own.</div>') + '</div>'
+      : '<div class="grid g3 mt">' + (hasMeter(a.connection) ? '<div class="field"><label>DC meter reading <span class="req">*</span></label>' + inp(a) + '<div class="hint">Last reading ' + a.lastReading + '</div></div>' : noReadingFld()) + '</div>') +
+    '<h3 class="mt">Final bill</h3><div class="calc" id="d-sum"></div>' + (multi ? mem.map(function (x) { return '<details class="sec mt" id="dd-' + x.id + '"><summary>Bill details — <b>' + esc(x.connection.boardName) + '</b> · ' + esc(x.appNo) + '</summary><div class="calc" id="dc-' + x.id + '"></div></details>'; }).join('') : '') + '<div id="d-err" class="err mt"></div>';
+  openModal(multi ? 'Disconnect boards — ' + mem.length + ' merged applications' : 'Disconnect board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn warn" id="d-save" onclick="saveDisconnect()">Disconnect &amp; create final bill</button>' });
+  bindInputs(topModal(), C, function (k) {
+    if (k === 'keep' && C.keep) { var x = getApp(C.keep), sd = x.disconnection.scheduledDate; if (!C.keepDate) { C.keepDate = sd > today() ? sd : ''; M('[data-k="keepDate"]').value = C.keepDate; } }
+    updateDiscCalc();
+  }); updateDiscCalc();
 }
-function noReadingFld() { return '<div class="field"><label>Meter reading</label><div class="hint" style="padding:10px 0">No meter on this board — no reading needed.</div></div>'; }
+function dcDetail(x, b) {
+  var dc = diffDays(x.connection.date, C.date);
+  return '<div class="hint" style="margin-bottom:4px">Period ' + fmtDate(b.from) + ' → ' + fmtDate(b.to) + ' (' + b.days + ' days) · connected ' + dc + ' days' + (b.readingTo != null ? ' · ' + b.units + ' units (' + b.readingFrom + ' → ' + b.readingTo + ')' : '') + '</div>' + calcLinesHtml(b) + (dc > S.settings.maxDays ? '<div class="pill-note bad">Connected ' + dc + ' days — over the ' + S.settings.maxDays + '-day maximum.</div>' : '');
+}
 function updateDiscCalc() {
-  var a = getApp(C.appId), b = computeBill(a, C.date, C.reading, true), dc = diffDays(a.connection.date, C.date);
-  var html = '<div class="hint" style="margin-bottom:4px">Period ' + fmtDate(b.from) + ' → ' + fmtDate(b.to) + ' (' + b.days + ' days) · total connected ' + dc + ' days' + (b.readingTo != null ? ' · ' + b.units + ' units (' + b.readingFrom + ' → ' + b.readingTo + ')' : '') + '</div>' + calcLinesHtml(b);
-  if (C.reading === '') html += '<div class="pill-note">Enter the final reading to calculate electricity usage.</div>';
-  else if (+C.reading < +b.readingFrom) html += '<div class="pill-note bad">Final reading is lower than the last reading (' + b.readingFrom + ').</div>';
-  if (dc > S.settings.maxDays) html += '<div class="pill-note bad">Connected ' + dc + ' days — over the ' + S.settings.maxDays + '-day maximum.</div>';
-  M('#d-calc').innerHTML = html;
-  M('#d-set').innerHTML = C.reading !== '' ? settlementHtml(finalSettlement(a, b), a) : '';
-  var gs = M('#dg-sum'); if (!gs) return;
-  var tot = C.reading !== '' ? b.total : 0, n = 1, missing = C.reading === '';
-  connectedMembers(a).forEach(function (x) {
-    if (x.id === a.id) return; var cell = M('#dg-' + x.id); if (!cell) return;
-    if (!C.gon[x.id]) { cell.innerHTML = '<span class="muted">stays connected</span>'; return; }
-    n++; if (C.gr[x.id] === '' || C.gr[x.id] == null) { cell.innerHTML = '<span class="muted">enter reading</span>'; missing = true; return; }
-    var xb = computeBill(x, C.date, C.gr[x.id], true), xs = finalSettlement(x, xb); tot += xb.total;
-    cell.innerHTML = money(xb.total) + (xs.hasDeposit ? '<div class="hint">deposit ' + (xs.excess > 0 ? 'covers part · ' + money(xs.excess) + ' payable' : 'covers it') + '</div>' : '');
+  M('#d-err').textContent = '';
+  var mem = dcMembers(), multi = mem.length > 1, kd = M('#dk-date');
+  if (kd) { kd.style.display = M('#dk-reason').style.display = C.keep ? '' : 'none'; if (C.keep) M('#dk-max').textContent = 'Latest allowed: ' + fmtDate(extMax(getApp(C.keep))); }
+  if (!multi) {
+    var a = mem[0], b = computeBill(a, C.date, C.gr[a.id], true), rd = C.gr[a.id];
+    M('#d-sum').innerHTML = dcDetail(a, b) + (rd === '' ? '<div class="pill-note">Enter the DC reading to calculate the electricity used.</div>' : +rd < +a.lastReading ? '<div class="pill-note bad">The reading is lower than the last reading (' + a.lastReading + ').</div>' : settlementHtml(finalSettlement(a, b), a)); return;
+  }
+  var tot = 0, dep = 0, pay = 0, ref = 0, n = 0, miss = 0;
+  mem.forEach(function (x) {
+    var kept = C.keep === x.id, off = kept || !C.gon[x.id], cb = M('[data-k="gon.' + x.id + '"]'), ri = M('[data-k="gr.' + x.id + '"]'), u = M('#du-' + x.id), g = M('#dg-' + x.id);
+    cb.disabled = kept; cb.checked = !off; if (ri) ri.disabled = off; M('#dd-' + x.id).style.display = off ? 'none' : '';
+    if (off) { u.textContent = ''; g.innerHTML = kept ? '<span class="badge b-ok">Stays connected</span>' : '<span class="muted">not today</span>'; return; }
+    n++; var rd = C.gr[x.id], b = computeBill(x, C.date, rd, true); M('#dc-' + x.id).innerHTML = dcDetail(x, b);
+    if (rd === '' || rd == null || +rd < +x.lastReading) { miss++; u.textContent = '—'; g.innerHTML = '<span class="muted">' + (rd === '' || rd == null ? 'enter reading' : 'below last reading') + '</span>'; return; }
+    var s = finalSettlement(x, b); u.textContent = b.units == null ? '—' : b.units; g.innerHTML = '<b>' + money(b.total) + '</b>';
+    tot += s.due; dep += s.applied; pay += s.hasDeposit ? s.excess : s.due; ref += s.hasDeposit ? s.refund : 0;
   });
-  gs.innerHTML = n > 1 ? '<div class="row tot"><span>' + n + ' final bills (before deposits) — issued as one bill</span><span>' + (missing ? '—' : money(tot)) + '</span></div><div class="hint">Each board’s own deposit is applied to its own final bill; the remaining payable amounts are combined into one bill under the main application.</div>' : '<div class="hint">Only this board is being disconnected — its final bill is issued on its own.</div>';
+  var row = function (l, v, c) { return '<div class="row' + (c || '') + '"><span>' + l + '</span><span>' + v + '</span></div>'; }, v = function (x) { return miss ? '—' : money(x); };
+  M('#d-sum').innerHTML = !n ? '<span class="muted">Tick the boards being disconnected.</span>' : row('Total for ' + n + ' board' + (n > 1 ? 's' : '') + ', with any unpaid interim bills', v(tot)) + row('Less: deposits held', (miss ? '' : '− ') + v(dep)) + (pay > 0 || !ref ? row('Payable by the customer', v(pay), ' tot') : '') + (ref > 0 ? row('Deposit to refund', v(ref), ' tot') : '') + (miss ? '<div class="pill-note">' + miss + ' reading(s) still to enter.</div>' : '');
 }
 function buildFinal(a0, date, reading, technician, remarks) {
   var bill = computeBill(a0, date, reading, true), s = finalSettlement(a0, bill), items = [];
@@ -2166,27 +2200,38 @@ function buildFinal(a0, date, reading, technician, remarks) {
   return { items: items, rec: rec, bills: runBills, app: a };
 }
 async function saveDisconnect() {
-  var a0 = getApp(C.appId), err = M('#d-err');
+  var a0 = getApp(C.appId), err = M('#d-err'), going = dcGoing(), kp = C.keep ? getApp(C.keep) : null;
+  if (!going.length) return err.textContent = 'Tick at least one board to disconnect.';
   if (!C.date) return err.textContent = 'Enter disconnection date.';
   if (C.date > today()) return err.textContent = 'Disconnection date cannot be in the future.';
   if (!String(C.technician || '').trim()) return err.textContent = 'Enter technician name.';
-  var list = [[a0, C.reading]].concat(groupDiscOthers().map(function (x) { return [x, C.gr[x.id]]; }));
-  for (var k = 0; k < list.length; k++) {
-    var x = list[k][0], rd = list[k][1], tag = list.length > 1 ? x.appNo + ' (' + x.connection.boardName + '): ' : '';
+  for (var k = 0; k < going.length; k++) {
+    var x = going[k], rd = C.gr[x.id], tag = x.connection.boardName + ': ';
     if (C.date < x.connection.date) return err.textContent = tag + 'disconnection date is before the connection date.';
     if (x.billedUpTo && C.date < x.billedUpTo) return err.textContent = tag + 'already billed up to ' + fmtDate(x.billedUpTo) + '.';
-    if (rd === '' || rd == null || isNaN(rd)) return err.textContent = tag + 'enter the final meter reading.';
-    if (+rd < +x.lastReading) return err.textContent = tag + 'final reading cannot be lower than ' + x.lastReading + '.';
+    if (rd === '' || rd == null || isNaN(rd)) return err.textContent = tag + 'enter the DC reading.';
+    if (+rd < +x.lastReading) return err.textContent = tag + 'DC reading cannot be lower than ' + x.lastReading + '.';
+  }
+  if (kp) {
+    if (!hasMeter(kp.connection)) return err.textContent = 'Only a board with a meter can be kept.';
+    if (!C.keepDate || C.keepDate <= today()) return err.textContent = kp.connection.boardName + ': enter the date it is extended to.';
+    if (C.keepDate > extMax(kp)) return err.textContent = kp.connection.boardName + ': cannot go beyond ' + fmtDate(extMax(kp)) + ' (' + S.settings.maxDays + ' days maximum).';
   }
   M('#d-save').disabled = true;
-  var items = [], recs = [], allBills = [];
-  list.forEach(function (l) { var r = buildFinal(l[0], C.date, l[1], C.technician, C.remarks); items = items.concat(r.items); recs.push(r.rec); allBills = allBills.concat(r.bills); });
-  var gb = list.length > 1 ? buildGroupBill(allBills, mergeMain(a0), 'Final bills — merged applications disconnected ' + fmtDate(C.date), items) : null;
-  try { await saveMany(items); closeModal(); toast(gb ? list.length + ' boards disconnected — one bill ' + gb.billNo + ' for the merged applications' : 'Disconnected — final bill ' + recs[0].billNo + ' created'); viewBill(gb ? gb.id : recs[0].id); }
+  var items = [], recs = [], bills = [], main = mergeMain(a0);
+  going.forEach(function (g) { var r = buildFinal(g, C.date, C.gr[g.id], C.technician, C.remarks); items = items.concat(r.items); recs.push(r.rec); bills = bills.concat(r.bills); });
+  if (kp) {
+    var ka = clone(kp), out = {}; items.forEach(function (it) { if (it[0] === 'apps') out[it[1].id] = it[1]; });
+    /* the kept board leaves the merge and is billed on its own; the others keep a valid main application */
+    var rest = mergeMembers(kp).filter(function (m) { return m.id !== kp.id; }).map(function (m) { if (!out[m.id]) { out[m.id] = clone(m); items.push(['apps', out[m.id]]); } return out[m.id]; });
+    if (main.id === kp.id) { main = rest.find(function (m) { return m.id === going[0].id; }); rest.forEach(function (m) { m.merge.mainId = main.id; }); }
+    delete ka.merge; logEntry(ka, 'Kept connected while ' + going.map(function (g) { return g.connection.boardName; }).join(', ') + ' disconnected — no longer merged, billed on its own');
+    extendRecord(ka, C.keepDate, String(C.keepReason || '').trim() || 'Customer keeps this board', ka.customer.name); items.push(['apps', ka]);
+  }
+  var gb = going.length > 1 ? buildGroupBill(bills, main, 'Final bills — merged applications disconnected ' + fmtDate(C.date), items) : null;
+  try { await saveMany(items); closeModal(); toast(going.length + ' board(s) disconnected' + (kp ? ' — ' + kp.connection.boardName + ' kept until ' + fmtDate(C.keepDate) : '')); viewBill(gb ? gb.id : recs[0].id); }
   catch (e) { M('#d-save').disabled = false; }
 }
-/* other connected boards of the same merged group that are disconnected together (ticked in the disconnect form) */
-function groupDiscOthers() { var a = getApp(C.appId); return !C.gon ? [] : connectedMembers(a).filter(function (x) { return x.id !== a.id && C.gon[x.id]; }); }
 /* one bill for merged applications: their bills from this run are combined under the main application */
 function buildGroupBill(bills, main, note, items) {
   var unpaid = bills.filter(function (b) { return b.status === 'Unpaid'; });
