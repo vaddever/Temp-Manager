@@ -149,6 +149,7 @@ details.sec summary{cursor:pointer;font-size:13.5px}details.sec[open] summary{ma
 .cust-row{display:flex;justify-content:space-between;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;margin-bottom:6px;cursor:pointer;background:#fff}.cust-row:hover{border-color:var(--pri);background:#f6f9ff}
 .sigpad{width:100%;aspect-ratio:3/1;border:1.5px dashed #9fb0c8;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair}
 .ho-terms{white-space:pre-line;font-size:13px;max-height:190px;overflow-y:auto}
+.bulk td{vertical-align:top}.bulk input,.bulk select{padding:7px 9px}
 .ho-ch>div{padding:4px 10px 10px}
 .ho-board{border-left:3px solid var(--acc)}
 </style>
@@ -1203,7 +1204,7 @@ function viewApp(id) {
   }
   if (mTech) { /* Technical Team module: survey, connection, damage, disconnection */
     if (surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
-    if (a.status === 'Pending Connection') acts.push('<button class="btn" ' + oc('returnWOModal', a.id) + '>Return to Work Order</button><button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
+    if (a.status === 'Pending Connection') acts.push('<button class="btn" ' + oc('returnWOModal', a.id) + '>Return to Work Order</button>' + (bulkMembers(a).filter(function (x) { return !bulkBlock(x); }).length > 1 ? '<button class="btn pri" ' + oc('bulkConnectModal', a.id) + '>Connect all merged boards</button>' : '') + '<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
     if (a.status === 'Connected') {
       acts.push('<button class="btn" ' + oc('servicesModal', a.id) + '>＋ Additional services</button>');
       acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
@@ -1898,6 +1899,7 @@ function viewTechnical() {
   var tabs = [['connect', 'To connect', pend.length], ['connected', 'Connected / to disconnect', conn.length], ['schedule', 'Schedule (14 days)', ''], ['survey', 'Site surveys', S.apps.filter(surveyNeedsTech).length], ['handover', 'Board handover', handoverGroups().length], ['services', 'Additional services', S.apps.filter(function (a) { return a.status === 'Connected' && unbilledSvc(a).length; }).length], ['damage', 'Damage reports', S.apps.filter(function (a) { return a.status === 'Connected' && unbilledDmg(a).length; }).length], ['done', 'Completed', techTasks().length]];
   var h = '<div class="tabs">' + tabs.map(function (x) { return '<a class="' + (UI.techTab === x[0] ? 'on' : '') + '" onclick="UI.techTab=\'' + x[0] + '\';render(true)">' + x[1] + (x[2] !== '' ? '<span class="cnt">' + x[2] + '</span>' : '') + '</a>'; }).join('') + '</div>';
   if (UI.techTab === 'connect') {
+    h += bulkBanner(pend);
     h += pend.length ? '<div class="tw"><table><thead><tr><th>Connection date</th><th>App no</th><th>Customer / contact</th><th>Site</th><th>Phase</th><th>Planned</th><th>Deposit</th><th></th></tr></thead><tbody>' + pend.map(function (a) {
       var late = a.reqConnDate < t, isT = a.reqConnDate === t, blocked = a.deposit.status === 'Pending' , sb = a.requiresSurvey && !surveyOk(a), hold = topupDue(a) > 0, holdBlk = hold && !canBillLater();
       return '<tr><td><b>' + fmtDate(a.reqConnDate) + '</b>' + ' ' + (late ? '<span class="badge b-bad">Overdue</span>' : isT ? '<span class="badge b-info">Today</span>' : '') + ((a.workOrder || {}).priority === 'Urgent' ? ' <span class="badge b-bad">Urgent</span>' : '') + '</td><td>' + link(a.appNo, 'viewApp', a.id) + (a.merge ? '<div>' + mergeTag(a) + '</div>' : '') + ((a.workOrder || {}).technician ? '<div class="hint">' + esc(a.workOrder.technician) + '</div>' : '') + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + a.location.phase + '</td><td>' + diffDays(a.reqConnDate, a.reqDiscDate) + ' days</td><td>' + depositBadge(a.deposit) + (expressDue(a) > 0 ? '<div class="hint">Express ' + money(expressDue(a)) + '</div>' : '') + (hold ? '<div><span class="badge b-warn" title="Additional deposit to collect">⏸ On hold · deposit ' + money(topupDue(a)) + '</span></div>' : '') + '</td><td class="right" style="white-space:nowrap">' + surveyCell(a) + '<button class="btn sm pri" ' + (blocked ? 'disabled title="' + 'Deposit not collected"' : sb ? 'disabled title="Site survey must be completed and the quotation accepted first"' : holdBlk ? 'disabled title="On hold until the additional box deposit is collected"' : oc('connectModal', a.id)) + '>' + (hold && !holdBlk ? 'Connect (senior staff)' : 'Connect') + '</button></td></tr>';
@@ -2106,6 +2108,123 @@ async function saveConnect() {
     var left = a.merge ? mergeMembers(getApp(a.id)).filter(function (x) { return x.status === 'Pending Connection'; }).length : 0;
     if (!left) handoverModal(a.id); else toast(s.b.name + ' connected — ' + left + ' merged board(s) still to connect, then hand over together');
   } catch (e) { console.error(e); err.textContent = e.message; M('#c-save').disabled = false; }
+}
+/* ----- Bulk connection: all merged boards that are with the connection team, in one form ----- */
+function bulkBlock(a) {
+  if (depositDue(a) > 0) return 'Deposit not collected';
+  if (a.requiresSurvey && !surveyOk(a)) return 'Site survey not complete';
+  if (topupDue(a) > 0) return 'Additional deposit of ' + money(topupDue(a)) + ' to collect';
+  if (a.pendingConn || preConnCredit(a) > 0) return 'Has additional boxes — use Connect for this one';
+  return '';
+}
+function bulkMembers(a) { return a && a.merge ? mergeMembers(a).filter(function (x) { return x.status === 'Pending Connection'; }) : []; }
+function bulkBanner(pend) {
+  var seen = {}; return pend.map(function (a) {
+    if (!a.merge || seen[a.merge.groupId]) return ''; seen[a.merge.groupId] = 1; var m = bulkMembers(a), r = m.filter(function (x) { return !bulkBlock(x); }).length; if (r < 2) return '';
+    return '<div class="alert a-info"><div class="t"><b>' + esc(a.customer.name) + ' — ' + m.length + ' merged boards to connect</b><span>' + esc(siteText(a.location)) + ' · ' + m.map(function (x) { return esc(x.appNo); }).join(', ') + '</span></div><button class="btn sm pri" ' + oc('bulkConnectModal', a.id) + '>Connect all together</button></div>';
+  }).join('');
+}
+function bulkConnectModal(id) {
+  var a = getApp(id), mem = bulkMembers(a); if (mem.length < 2) return toast('No other merged board is waiting for connection', true);
+  var t = today(), w = a.workOrder || {}, nx = mergeMembers(a).filter(function (x) { return x.status === 'Submitted' || x.status === 'Work Order'; });
+  C = { appId: id, ids: mem.map(function (x) { return x.id; }), date: t, technician: w.technician || officer(), remarks: '', on: {}, b: {} };
+  mem.forEach(function (x) { C.on[x.id] = !bulkBlock(x); C.b[x.id] = { board: '', len: '', cable: '', amps: (x.kvaCharge && x.kvaCharge.amps) || '', disc: x.reqDiscDate }; });
+  var kva = mem.some(function (x) { return x.kvaCharge; }), inp = function (x, k, e, l) { return '<input data-k="b.' + x.id + '.' + k + '" aria-label="' + l + ' ' + esc(x.appNo) + '" ' + e + '>'; };
+  openModal('Connect merged boards together', '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(a.customer.name) + '</dd><dt>Site</dt><dd>' + esc(siteText(a.location)) + (a.location.landmark ? ' — ' + esc(a.location.landmark) : '') + '</dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</dd>' + (w.instructions ? '<dt>Instructions</dt><dd>' + esc(w.instructions) + '</dd>' : '') + '</dl></div>' +
+    (nx.length ? '<div class="pill-note" style="margin:0 0 12px">' + nx.map(function (x) { return esc(x.appNo); }).join(', ') + ' in this merge ' + (nx.length > 1 ? 'are' : 'is') + ' not sent to the connection team yet.</div>' : '') +
+    '<div class="grid g3">' + fld('Connection date', 'date', { type: 'date', req: 1 }) + fld('Technician', 'technician', { req: 1 }) + fld('Remarks', 'remarks') + '</div><div class="flex between mt" style="margin-bottom:8px"><h3 style="margin:0">Boards</h3><div class="flex"><button class="btn sm" onclick="bulkFill()">Fill with available boards</button><button class="btn sm" onclick="bulkCopyLen()">Same cable for all</button></div></div>' +
+    '<div class="tw"><table class="bulk"><thead><tr><th></th><th>Application</th><th>Temp board</th><th>Cable (m)</th><th>Cable size</th>' + (kva ? '<th>Amps (kVA)</th>' : '') + '<th>Disconnect on</th></tr></thead><tbody>' + mem.map(function (x) {
+      var bl = bulkBlock(x); return '<tr><td><input type="checkbox" style="width:auto" aria-label="Connect ' + esc(x.appNo) + '" data-k="on.' + x.id + '"' + (bl ? ' disabled' : '') + '></td><td style="white-space:nowrap"><b>' + esc(x.appNo) + '</b><div class="hint">' + x.location.phase + ' phase</div></td>' + (bl ? '<td colspan="' + (kva ? 5 : 4) + '"><span class="hint" style="color:var(--warn)">' + esc(bl) + '</span></td></tr>' :
+        '<td><select data-k="b.' + x.id + '.board" aria-label="Temp board ' + esc(x.appNo) + '" style="min-width:170px"></select><div class="hint" id="bk-r-' + x.id + '"></div></td><td>' + inp(x, 'len', 'type="number" min="0" step="any" style="min-width:80px"', 'Cable length') + '<div class="hint" id="bk-l-' + x.id + '"></div></td><td><select data-k="b.' + x.id + '.cable" aria-label="Cable size ' + esc(x.appNo) + '" style="min-width:120px"><option value="">—</option>' + S.settings.cables.filter(function (c) { return c.phase === 'Any' || c.phase === x.location.phase; }).map(function (c) { return '<option value="' + c.id + '">' + esc(c.size) + ' · ' + money(c.rate) + '/m/day</option>'; }).join('') + '</select></td>' + (kva ? '<td>' + (x.kvaCharge ? inp(x, 'amps', 'type="number" min="0" step="any" style="min-width:70px"', 'Amps') : '—') + '</td>' : '') + '<td>' + inp(x, 'disc', 'type="date" style="min-width:140px"', 'Disconnect on') + '</td></tr>');
+    }).join('') + '</tbody></table></div><div class="hint mt">Start readings are carried forward from each board. Additional boxes are added with the single <b>Connect</b> form; additional services can be added after connecting.</div><div id="bk-sum"></div><div class="err mt" id="bk-err"></div>',
+    { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="bk-save" onclick="saveBulkConnect()">Connect boards</button>' });
+  bulkBoards(); bindInputs(topModal(), C, bulkCalc); bulkCalc('init');
+}
+function bulkOn() { return C.ids.filter(function (i) { return C.on[i]; }).map(getApp).filter(Boolean); }
+/* a board picked on one row is not offered on the others */
+function bulkBoards() {
+  var av = availableBoards().sort(function (x, y) { return x.name.localeCompare(y.name, undefined, { numeric: true }); });
+  C.ids.forEach(function (i) {
+    var el = M('[data-k="b.' + i + '.board"]'), x = getApp(i); if (!el) return;
+    var used = C.ids.filter(function (j) { return j !== i && C.on[j]; }).map(function (j) { return C.b[j].board; });
+    var l = av.filter(function (b) { return b.phase === x.location.phase && used.indexOf(b.id) < 0; }); if (C.b[i].board && !l.some(function (b) { return b.id === C.b[i].board; })) C.b[i].board = '';
+    el.innerHTML = '<option value="">' + (l.length ? '— Select board —' : 'No board available') + '</option>' + l.map(function (b) { return '<option value="' + b.id + '">' + esc(b.name) + ' · ' + esc(hasMeter(b) ? b.meterNo : 'No meter') + '</option>'; }).join(''); el.value = C.b[i].board;
+  });
+}
+function bulkFill() {
+  bulkOn().forEach(function (x) {
+    if (C.b[x.id].board) return; var used = C.ids.filter(function (j) { return C.on[j]; }).map(function (j) { return C.b[j].board; });
+    var b = availableBoards().sort(function (p, q) { return p.name.localeCompare(q.name, undefined, { numeric: true }); }).find(function (b) { return b.phase === x.location.phase && used.indexOf(b.id) < 0; }); if (b) C.b[x.id].board = b.id;
+  });
+  bulkBoards(); bulkCalc();
+}
+function bulkCopyLen() {
+  var s = bulkOn().find(function (x) { return C.b[x.id].len !== ''; }); if (!s) return M('#bk-err').textContent = 'Enter the cable length on one board first.';
+  bulkOn().forEach(function (x) { var r = C.b[x.id]; r.len = C.b[s.id].len; M('[data-k="b.' + x.id + '.len"]').value = r.len; if (x.location.phase === s.location.phase && C.b[s.id].cable) { r.cable = C.b[s.id].cable; M('[data-k="b.' + x.id + '.cable"]').value = r.cable; } }); bulkCalc();
+}
+function bulkCalc(k) {
+  if (k && (/\.board$/.test(k) || k.indexOf('on.') === 0)) bulkBoards(); if (k !== 'init') M('#bk-err').textContent = '';
+  C.ids.forEach(function (i) {
+    var x = getApp(i), r = C.b[i], el = M('#bk-r-' + i); if (!el) return; var b = getBoard(r.board), ex = Math.max(0, r2((+r.len || 0) - freeLen(x.location.phase))), cs = M('[data-k="b.' + i + '.cable"]');
+    ['board', 'len', 'amps', 'disc'].forEach(function (f) { var e = M('[data-k="b.' + i + '.' + f + '"]'); if (e) e.disabled = !C.on[i]; }); cs.disabled = !C.on[i] || !(ex > 0);
+    el.textContent = !b ? '' : hasMeter(b) ? 'Start reading ' + b.reading : 'No reading needed'; M('#bk-l-' + i).innerHTML = ex > 0 ? '<b style="color:var(--warn)">' + ex + ' m excess</b>' : 'Free: ' + freeLen(x.location.phase) + ' m';
+  });
+  var l = bulkOn(), ex = sum(l, function (x) { return expressCalc(submittedOf(x), C.date).amount; }), btn = M('#bk-save'); btn.textContent = l.length ? 'Connect ' + l.length + ' board' + (l.length > 1 ? 's' : '') : 'Connect boards'; btn.disabled = !l.length;
+  M('#bk-sum').innerHTML = ex > 0 && C.date ? '<div class="pill-note info">Express charge for this connection date: ' + money(ex) + ' in total, charged on the bill.</div>' : '';
+}
+function bulkBuild(x0, bd, o) {
+  var a = clone(x0), r = o.b[a.id], b = clone(bd), rt = rates(b), free = freeLen(b.phase), len = +r.len, ex = r2(Math.max(0, len - free)), cab = ex > 0 ? S.settings.cables.find(function (c) { return c.id === r.cable; }) : null;
+  var kva = a.kvaCharge ? kvaCalc(b.phase, r.amps, S.settings.kvaRate) : null, days = diffDays(o.date, r.disc), start = hasMeter(b) ? +b.reading || 0 : 0;
+  a.connection = { boardId: b.id, boardName: b.name, meterNo: b.meterNo, phase: b.phase, date: o.date, reading: start, cableLength: len, freeLength: free, excessLength: ex, cableId: cab ? cab.id : '', cableSize: cab ? cab.size : '', cableRate: cab ? +cab.rate : 0, connCharge: rt.connCharge, discCharge: rt.discCharge, dailyRent: rt.dailyRent, technician: o.technician, remarks: o.remarks, plannedDays: days, kva: kva, boxes: [], at: Date.now() };
+  a.connection.estimate = r2(rt.connCharge + rt.discCharge + days * (rt.dailyRent + (cab ? ex * cab.rate : 0) + (kva ? kva.daily : 0)));
+  if (kva) a.kvaCharge.amps = +r.amps;
+  var e = expressCalc(submittedOf(a), o.date), paid = a.express ? +a.express.paid || 0 : 0, held = a.deposit.status === 'Held';
+  if (e.amount > paid) { a.connection.expressExtra = { amount: r2(e.amount - paid), reason: e.reason, viaDeposit: held }; logEntry(a, 'Express charge ' + money(a.connection.expressExtra.amount) + (held ? ' to be deducted from the deposit on the final bill — ' : ' added to the first bill — ') + e.reason); }
+  a.lastReading = start; a.billedUpTo = ''; a.disconnection = { scheduledDate: r.disc }; a.status = 'Connected';
+  logEntry(a, 'Connected ' + b.name + ' (' + startTxt(b) + ', cable ' + len + ' m) together with the merged boards — disconnection scheduled ' + fmtDate(r.disc));
+  b.status = 'Connected'; b.currentAppId = a.id; return { a: a, b: b };
+}
+async function saveBulkConnect() {
+  var err = M('#bk-err'), l = bulkOn(), o = C, st = S.settings, used = {};
+  if (!l.length) return err.textContent = 'Tick at least one board.';
+  if (!o.date) return err.textContent = 'Enter connection date.';
+  o.technician = String(o.technician || '').trim(); if (!o.technician) return err.textContent = 'Enter technician name.';
+  for (var i = 0; i < l.length; i++) {
+    var x = l[i], r = o.b[x.id], b = getBoard(r.board), tag = x.appNo + ': ', bl = x.status !== 'Pending Connection' ? 'is no longer waiting for connection' : bulkBlock(x), d = diffDays(o.date, r.disc);
+    if (bl) return err.textContent = tag + bl;
+    if (!b) return err.textContent = tag + 'select a board.';
+    if (b.phase !== x.location.phase || b.status !== 'Available' || boardInUse(b.id)) return err.textContent = tag + b.name + ' is not available.';
+    if (used[b.id]) return err.textContent = b.name + ' is selected twice.'; used[b.id] = 1;
+    if (r.len === '' || isNaN(r.len) || +r.len < 0) return err.textContent = tag + 'enter the cable length.';
+    if (+r.len > freeLen(b.phase) && !r.cable) return err.textContent = tag + 'cable exceeds the free length — select the cable size.';
+    if (x.kvaCharge && !(+r.amps > 0)) return err.textContent = tag + 'enter the Amps for the kVA charge.';
+    if (!r.disc || d <= 0) return err.textContent = tag + 'disconnection date must be after the connection date.';
+    if (d > +st.maxDays) return err.textContent = tag + 'maximum connection period is ' + st.maxDays + ' days.';
+  }
+  M('#bk-save').disabled = true;
+  try {
+    var done;
+    if (MODE === 'firebase') {
+      /* all or nothing: every board must still be available, every application still waiting */
+      await fdb.runTransaction(async function (tx) {
+        var bs = [], as = [], k; done = [];
+        for (k = 0; k < l.length; k++) bs.push(await tx.get(fdb.collection(COLS.boards).doc(o.b[l[k].id].board)));
+        for (k = 0; k < l.length; k++) as.push(await tx.get(fdb.collection(COLS.apps).doc(l[k].id)));
+        for (k = 0; k < l.length; k++) {
+          if (!bs[k].exists || bs[k].data().status !== 'Available') throw new Error((bs[k].exists ? bs[k].data().name : 'A board') + ' was just taken — choose another one. Nothing was connected.');
+          var ad = as[k].exists ? normApp(as[k].data()) : null; if (!ad || ad.status !== 'Pending Connection') throw new Error(l[k].appNo + ' is no longer waiting for connection. Nothing was connected.');
+          var z = bulkBuild(ad, bs[k].data(), o); stamp(z.a); stamp(z.b); done.push(z);
+        }
+        done.forEach(function (z) { tx.set(fdb.collection(COLS.boards).doc(z.b.id), clone(z.b)); tx.set(fdb.collection(COLS.apps).doc(z.a.id), clone(z.a)); });
+      });
+      done.forEach(function (z) { upsertLocal('boards', clone(z.b)); upsertLocal('apps', clone(z.a)); }); LAST_HASH = ''; render();
+    } else {
+      done = l.map(function (x) { return bulkBuild(x, getBoard(o.b[x.id].board), o); }); var items = [];
+      done.forEach(function (z) { items.push(['boards', z.b], ['apps', z.a]); }); await saveMany(items);
+    }
+    var left = bulkMembers(getApp(o.appId)).length; closeModal();
+    toast(done.length + ' boards connected' + (left ? ' — ' + left + ' merged board(s) still to connect, then hand over together' : '')); if (!left) handoverModal(done[0].a.id);
+  } catch (e) { console.error(e); err.textContent = e.message; var s = M('#bk-save'); if (s) s.disabled = false; }
 }
 /* ----- Disconnect, final bill & deposit settlement ----- */
 /* ----- Disconnect: one list for all connected boards of a merge, DC reading per board ----- */
