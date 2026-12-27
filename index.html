@@ -615,6 +615,7 @@ function getAlerts() {
     if (readyToForward(a)) out.push({ lv: 'warn', title: 'Ready to forward to Work Order', text: who + ' — entry and payment complete', app: a.id, act: 'forward' });
     if (a.status === 'Work Order' && collectDue(a) <= 0 && surveyOk(a)) out.push({ lv: a.reqConnDate && a.reqConnDate <= t ? 'bad' : 'warn', title: 'Work order to send to the connection team', text: who + (a.reqConnDate ? ' — connection requested ' + fmtDate(a.reqConnDate) : ' — connection date not set'), app: a.id, act: 'wo' });
     if (needsRefund(a)) out.push({ lv: 'warn', title: 'Cancelled — refund to send', text: who + ' — ' + money(refundParts(a).suggested), app: a.id, act: 'worefund' });
+    if (awaitingSign(a)) out.push({ lv: 'warn', title: 'Connection waiting for the customer’s signature', text: who + ' — ' + ((getBoard(a.connDraft.boardId) || {}).name || ''), app: a.id, act: 'handover' });
     if (handoverDue(a) && !(a.workOrder || {}).legacy && (!a.merge || connectedMembers(a).filter(handoverDue)[0].id === a.id)) out.push({ lv: 'info', title: 'Board handover to sign', text: who + ' — ' + (a.merge ? connectedMembers(a) : [a]).map(function (x) { return x.connection.boardName; }).join(', '), app: a.id, act: 'handover' });
     if (OPEN_ST.indexOf(a.status) >= 0 && a.deposit && a.deposit.status === 'Pending') out.push({ lv: 'warn', title: 'Deposit not collected', text: who + ' — ' + money(a.deposit.amount) + ' required before connection', app: a.id, act: 'deposit' });
     if (a.status === 'Connected' && topupDue(a) > 0) out.push({ lv: 'warn', title: 'Additional deposit not collected', text: who + ' — ' + money(topupDue(a)) + ' for ' + (a.depositTopups || []).filter(function (x) { return x.status === 'Pending'; }).map(function (x) { return x.boxName; }).join(', '), app: a.id, act: 'deposit' });
@@ -638,8 +639,8 @@ function getAlerts() {
     }
   });
   S.refunds.forEach(function (r) {
-    if (r.status === 'Draft') out.push({ lv: 'warn', title: 'Refund — bank details needed', text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id, act: canAccounts() ? 'refundacc' : '', accTab: r.status === 'Approved' ? 'approved' : 'inbox' });
-    if (r.status === 'Returned') out.push({ lv: 'warn', title: 'Refund returned by Accounts', text: r.refundNo + ' · ' + r.customer, refund: r.id });
+    if (r.status === 'Draft') out.push({ lv: 'warn', title: 'Refund — bank details needed', text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id, act: 'refundprep' });
+    if (r.status === 'Returned') out.push({ lv: 'warn', title: 'Refund returned by Accounts', text: r.refundNo + ' · ' + r.customer, refund: r.id, act: 'refundprep' });
     if (r.status === 'With Accounts' || r.status === 'Approved') out.push({ lv: canAccounts() ? 'warn' : 'info', title: 'Refund ' + (r.status === 'Approved' ? 'approved — awaiting payment by Accounts' : 'with Accounts — to review'), text: r.refundNo + ' · ' + r.customer + ' — ' + money(r.amount), refund: r.id, act: canAccounts() ? 'refundacc' : '', accTab: r.status === 'Approved' ? 'approved' : 'inbox' });
   });
   var order = { bad: 0, warn: 1, info: 2 };
@@ -671,7 +672,7 @@ var NAV = [
 function navCounts() {
   var t = today();
   return {
-    technical: S.apps.filter(function (a) { return (a.status === 'Pending Connection' && a.reqConnDate <= t) || (a.status === 'Connected' && a.disconnection && a.disconnection.scheduledDate <= t); }).length + S.apps.filter(surveyNeedsTech).length + handoverGroups().filter(function (g) { return !(g[0].workOrder || {}).legacy; }).length,
+    technical: S.apps.filter(function (a) { return (a.status === 'Pending Connection' && a.reqConnDate <= t) || (a.status === 'Connected' && a.disconnection && a.disconnection.scheduledDate <= t); }).length + S.apps.filter(surveyNeedsTech).length + handoverGroups().filter(function (g) { return !g.some(function (x) { return x._draft; }) && !(g[0].workOrder || {}).legacy; }).length,
     applications: S.apps.filter(function (a) { return a.status === 'Submitted' || payDue(a) > 0; }).length,
     workorder: S.apps.filter(function (a) { return a.status === 'Work Order' || woSurveyTurn(a) || needsRefund(a); }).length,
     billing: S.readings.filter(function (r) { return r.status === 'Open'; }).length,
@@ -741,6 +742,20 @@ function goApps(tab) { UI.appTab = tab || 'entry'; go('applications'); }
 function goBill(tab) { UI.billTab = tab; go('billing'); }
 function goAcc(tab) { UI.accTab = tab; go('accounts'); }
 function canApproveRefund() { return canAccounts() && ROUTE === 'accounts'; }
+/* open a refund where it can be processed; without the right, change the team first (team PIN still applies) */
+function openInAccounts(id) {
+  var go2 = function () { var r = find('refunds', id); UI.accTab = r.status === 'Approved' ? 'approved' : r.status === 'Paid' ? 'paid' : 'inbox'; ROUTE = 'accounts'; location.hash = '#/accounts'; render(true); viewRefund(id); };
+  if (canAccounts()) return go2(); setOfficer('Accounts', function () { if (canAccounts()) go2(); else toast('The ' + team() + ' team cannot approve refunds', true); });
+}
+function quickApprove(id) { var r = find('refunds', id); if (!confirm('Approve refund ' + r.refundNo + ' of ' + money(r.amount) + ' to ' + r.customer + '?')) return; C = {}; refundAction(id, 'approve'); }
+/* a rejected refund can be corrected and sent again, unless the money is already in another refund */
+function canResendRefund(r) { return r.status === 'Rejected' && refundItems(r).every(function (i) { var a = getApp(i.appId); return a && !activeRefund(a) && r2(i.amount - (+i.expressAmount || 0)) <= r2(a.deposit.balance || 0) + 0.001; }); }
+async function reopenRefund(id) { var r = clone(find('refunds', id)); if (!canResendRefund(r)) return toast('This money is already refunded or in another refund', true); r.status = 'Draft'; pushMsg(r, 'Reopened after rejection — to be corrected and sent again'); UI.refTab = 'prep'; await saveDoc('refunds', r); viewRefund(id); }
+function refundSteps(r) {
+  if (['Rejected', 'Merged'].indexOf(r.status) >= 0) return '';
+  var st = ['Prepare', 'In review by Accounts', 'Approved — to pay', 'Paid'], i = { Draft: 0, Returned: 0, 'With Accounts': 1, Approved: 2, Paid: 4 }[r.status];
+  return '<div class="timeline">' + st.map(function (x, k) { return '<div class="' + (k < i ? 'done' : k === i ? 'cur' : '') + '">' + x + '</div>'; }).join('') + '</div>';
+}
 function alertHtml(a) {
   var btn = '', view = a.app ? '<button class="btn sm" ' + oc('viewApp', a.app) + '>View</button>' : '<button class="btn sm" ' + oc('viewRefund', a.refund) + '>Open</button>';
   var b = function (cls, label, fn) { return '<button class="btn sm ' + cls + '" onclick="' + fn + '">' + label + '</button>'; };
@@ -756,6 +771,7 @@ function alertHtml(a) {
   if (a.act === 'decision') btn = b('pri', 'Record decision ›', "goWO('survey')");
   if (a.act === 'deposit') btn = b('pri', 'Collect ›', "goApps('due')");
   if (a.act === 'bill') btn = b('bad', 'Create bill ›', "goBill('active')");
+  if (a.act === 'refundprep') btn = b('pri', 'Prepare ›', "UI.refTab='prep';go('refunds')");
   if (a.act === 'refundacc') btn = b('pri', 'Accounts ›', "goAcc('" + a.accTab + "')");
   return '<div class="alert a-' + a.lv + '"><div class="t"><b>' + esc(a.title) + '</b><span>' + esc(a.text) + '</span></div>' + view + btn + '</div>';
 }
@@ -1082,6 +1098,7 @@ async function wzSubmit() {
     logEntry(app, old ? 'Application updated' : 'Application submitted (' + (existing ? 'registered customer' : 'new customer registered') + ', tariff: ' + getTariff(app.tariffId).name + ')');
     if (waiverLog) logEntry(app, waiverLog);
     if (expLog) logEntry(app, expLog);
+    if (old && app.connDraft && (old.location.phase !== app.location.phase || old.reqConnDate !== app.reqConnDate || old.reqDiscDate !== app.reqDiscDate || !old.kvaCharge !== !app.kvaCharge)) { delete app.connDraft; logEntry(app, 'Entered connection details cleared because the application was changed'); }
     var phLog = old ? phaseDeposit(app, old.location.phase) : ''; if (phLog) logEntry(app, phLog);
     /* additional forms with the same information — one per extra board, by phase */
     var extras = [];
@@ -1204,7 +1221,8 @@ function viewApp(id) {
   }
   if (mTech) { /* Technical Team module: survey, connection, damage, disconnection */
     if (surveyEditable(a)) acts.push('<button class="btn" ' + oc('surveyModal', a.id) + '>' + (a.survey ? 'Edit survey' : a.requiresSurvey ? 'Do site survey' : 'Request survey') + '</button>');
-    if (a.status === 'Pending Connection') acts.push('<button class="btn" ' + oc('returnWOModal', a.id) + '>Return to Work Order</button>' + (bulkMembers(a).filter(function (x) { return !bulkBlock(x); }).length > 1 ? '<button class="btn pri" ' + oc('bulkConnectModal', a.id) + '>Connect all merged boards</button>' : '') + '<button class="btn pri" ' + oc('connectModal', a.id) + '>Connect board</button>');
+    if (awaitingSign(a)) acts.push('<button class="btn ok" ' + oc('handoverModal', a.id) + '>✍ Sign handover to complete</button>');
+    if (a.status === 'Pending Connection') acts.push('<button class="btn" ' + oc('returnWOModal', a.id) + '>Return to Work Order</button>' + (bulkMembers(a).filter(function (x) { return !bulkBlock(x); }).length > 1 ? '<button class="btn pri" ' + oc('bulkConnectModal', a.id) + '>Connect all merged boards</button>' : '') + '<button class="btn pri" ' + oc('connectModal', a.id) + '>' + (a.connDraft ? 'Edit connection' : 'Connect board') + '</button>');
     if (a.status === 'Connected') {
       acts.push('<button class="btn" ' + oc('servicesModal', a.id) + '>＋ Additional services</button>');
       acts.push('<button class="btn" ' + oc('damageModal', a.id) + '>⚠ Report damage</button>');
@@ -1218,6 +1236,7 @@ function viewApp(id) {
   acts.push('<button class="btn" ' + oc('printApp', a.id) + '>Print</button>');
   if (!mApp && !mTech && !mBill && !mWO) acts.unshift('<span class="hint" style="margin-right:auto;order:-1">Actions are in the Applications, Work Order, Technical Team and Billing modules.</span>');
   var hold = ['Work Order', 'Pending Connection'].indexOf(a.status) >= 0 && topupDue(a) > 0 ? '<div class="pill-note" style="margin-bottom:12px">⏸ <b>Connection on hold</b> — additional deposit of <b>' + money(topupDue(a)) + '</b> must be collected in Applications before the board is connected.</div>' : '';
+  if (awaitingSign(a)) hold += '<div class="pill-note" style="margin-bottom:12px"><b>Waiting for the customer’s signature</b> — ' + esc((getBoard(a.connDraft.boardId) || {}).name || '') + ', entered ' + fmtDT(a.connDraft.at) + ' by ' + esc(a.connDraft.by) + '. The connection is complete once the handover is signed.</div>';
   var body = tl + hold + workOrderHtml(a) + conn + handoverHtml(a) +
     '<div class="grid g2"><div class="sec"><h3>Applicant</h3><dl class="kv"><dt>Applicant / Responsible</dt><dd>' + esc(a.customer.name) + '</dd><dt>ID / Reg</dt><dd>' + esc(a.customer.idNo) + '</dd><dt>Phone</dt><dd>' + esc(a.customer.phone) + '</dd><dt>Email</dt><dd>' + esc(a.customer.email || '—') + '</dd><dt>Require deposit</dt><dd>' + esc(depReqText(a)) + '</dd>' + (acc ? '<dt>Utility account</dt><dd>' + link(acc.accountNo, 'viewAccount', acc.id) + '</dd>' : '') + '</dl></div>' +
     '<div class="sec"><h3>Location, tariff &amp; contact</h3><dl class="kv"><dt>Installation Premises</dt><dd>' + esc(a.location.address) + '</dd><dt>Island</dt><dd>' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</dd><dt>Phase</dt><dd>' + a.location.phase + ' phase</dd><dt>Tariff category</dt><dd><b>' + esc(getTariff(a.tariffId).name) + '</b></dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + (a.contact.email ? '<br>' + esc(a.contact.email) : '') + '</dd>' + (a.location.landmark ? '<dt>Landmark</dt><dd>' + esc(a.location.landmark) + '</dd>' : '') + '</dl></div>' +
@@ -1375,7 +1394,7 @@ function renderWoTable() {
     return '<tr class="click" ' + oc('viewApp', a.id) + '><td><b>' + esc(woNo(a)) + '</b><div class="hint">' + esc(a.appNo) + '</div>' + (a.merge ? mergeTag(a) : '') + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.customer.phone) + '</div></td><td style="min-width:150px">' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + '</div></td><td>' + a.location.phase + (c ? '<div class="hint">' + esc(c.boardName) + '</div>' : '') + '</td><td>' +
       (cx ? fmtDate(ci.date) + '<div class="hint">' + esc(ci.reason || '') + '</div>' : (from ? fmtDate(from) + ' → ' + fmtDate(to) + '<div class="hint">' + diffDays(from, to) + ' days' + ((a.extensions || []).length ? ' · date changed ×' + a.extensions.length : '') + '</div>' : '<span class="badge b-warn">No dates yet</span>') + (late ? '<span class="badge b-bad">Connection date passed</span>' : '')) + '</td><td>' +
       (cx ? (rf ? link(rf.refundNo, 'viewRefund', rf.id) + ' ' + statusBadge(rf.status) : needsRefund(a) ? '<span class="badge b-bad">' + money(refundParts(a).suggested) + ' to refund</span>' : '<span class="muted">None due</span>') : payDue(a) > 0 ? '<span class="badge b-bad">' + money(payDue(a)) + ' to collect</span>' : '<span class="badge b-ok">Paid / none due</span>') +
-      '</td><td>' + statusBadge(a.status) + (w.priority === 'Urgent' && a.status === 'Pending Connection' ? ' <span class="badge b-bad">Urgent</span>' : '') + (a.status === 'Work Order' && w.returned ? '<div class="hint">Returned: ' + esc(w.returned.reason) + '</div>' : '') + (a.requiresSurvey && OPEN_ST.indexOf(a.status) >= 0 ? '<div>' + surveyBadge(a) + '</div>' : '') + '</td><td class="right" style="white-space:nowrap" onclick="event.stopPropagation()">' + woAction(a) + '</td></tr>';
+      '</td><td>' + statusBadge(a.status) + (w.priority === 'Urgent' && a.status === 'Pending Connection' ? ' <span class="badge b-bad">Urgent</span>' : '') + (awaitingSign(a) ? '<div class="hint">Waiting for signature</div>' : '') + (a.status === 'Work Order' && w.returned ? '<div class="hint">Returned: ' + esc(w.returned.reason) + '</div>' : '') + (a.requiresSurvey && OPEN_ST.indexOf(a.status) >= 0 ? '<div>' + surveyBadge(a) + '</div>' : '') + '</td><td class="right" style="white-space:nowrap" onclick="event.stopPropagation()">' + woAction(a) + '</td></tr>';
   }).join('') + '</tbody></table></div>';
 }
 
@@ -1424,7 +1443,7 @@ function returnWOModal(id) {
 }
 async function saveReturnWO() {
   var r = String(C.reason).trim(); if (!r) return M('#rw-err').textContent = 'Enter the reason.';
-  var a = clone(getApp(C.appId)); a.status = 'Work Order'; a.workOrder = Object.assign({}, a.workOrder, { returned: { at: Date.now(), by: officer() || 'Staff', reason: r } });
+  var a = clone(getApp(C.appId)); a.status = 'Work Order'; delete a.connDraft; a.workOrder = Object.assign({}, a.workOrder, { returned: { at: Date.now(), by: officer() || 'Staff', reason: r } });
   logEntry(a, (ROUTE === 'technical' ? 'Returned to Work Order by the connection team' : 'Recalled from the connection team') + ' — ' + r);
   await saveDoc('apps', a); closeModal(); toast(woNo(a) + ' is back in Work Order');
 }
@@ -1467,7 +1486,7 @@ function extCalc(k) {
 function extendRecord(x, to, reason, by) {
   var from = extCur(x), n = diffDays(from, to); if (!n) return;
   x.extensions = (x.extensions || []).concat([{ from: from, to: to, days: n, requestedBy: by, reason: reason, by: officer() || 'Staff', at: Date.now() }]);
-  if (x.connection) x.disconnection.scheduledDate = to; else { x.reqDiscDate = to; if (x.pendingConn) x.pendingConn.discDate = to; }
+  if (x.connection) x.disconnection.scheduledDate = to; else { x.reqDiscDate = to; if (x.pendingConn) x.pendingConn.discDate = to; if (x.connDraft) { x.connDraft.d.disc = x.connDraft.form.discDate = to; x.connDraft.at = Date.now(); } }
   logEntry(x, (n > 0 ? 'Connection extended by ' + n + ' day(s)' : 'Disconnection brought forward by ' + (-n) + ' day(s)') + ': ' + fmtDate(from) + ' → ' + fmtDate(to) + ' (' + reason + ')');
 }
 async function saveExtend() {
@@ -1522,7 +1541,7 @@ async function saveCancel() {
   var out = l.map(function (x) { return clone(x); }), extra = leaveMerge(out), note = String(C.note).trim();
   out.forEach(function (x) {
     x.cancelInfo = { at: Date.now(), date: today(), by: officer() || 'Staff', reason: C.reason, note: note, from: x.status, refundExpress: C.refundExpress === 'Yes' };
-    x.status = 'Cancelled'; delete x.pendingConn; if (x.deposit.status === 'Pending') x.deposit.status = 'N/A';
+    x.status = 'Cancelled'; delete x.pendingConn; delete x.connDraft; if (x.deposit.status === 'Pending') x.deposit.status = 'N/A';
     (x.depositTopups || []).forEach(function (d) { if (d.status === 'Pending') { d.status = 'Closed'; d.byCancel = true; d.note = 'Application cancelled'; } });
     logEntry(x, 'Application cancelled — ' + C.reason + (note ? ': ' + note : ''));
   });
@@ -1659,36 +1678,37 @@ function handoverDue(a) {
 }
 function allHandovers() { var o = {}; S.apps.forEach(function (a) { (a.handovers || []).forEach(function (h) { o[h.id] = h; }); }); return Object.keys(o).map(function (k) { return o[k]; }).sort(function (x, y) { return y.at - x.at; }); }
 function handoverGroups() {
-  var seen = {}, out = []; S.apps.filter(handoverDue).forEach(function (a) { var k = a.merge ? a.merge.groupId : a.id; if (seen[k]) return; seen[k] = 1; out.push(a.merge ? connectedMembers(a) : [a]); });
+  var seen = {}, out = []; S.apps.filter(function (a) { return awaitingSign(a) || handoverDue(a); }).forEach(function (a) { var k = a.merge ? a.merge.groupId : a.id; if (seen[k]) return; seen[k] = 1; var m = handoverMembers(a); if (m.length) out.push(m); });
   return out.sort(function (x, y) { return x[0].connection.date < y[0].connection.date ? 1 : -1; });
 }
 function techHandoverHtml() {
   var due = handoverGroups(), q = UI.hoQ.toLowerCase(), docs = allHandovers().filter(function (h) { return !q || [h.no, h.customer.name, h.receiver.name, h.premises].concat(h.boards.map(function (b) { return b.boardName + ' ' + b.appNo; })).join(' ').toLowerCase().indexOf(q) >= 0; });
   return '<div class="card"><h2>To hand over (' + due.length + ')</h2>' + (due.length ? '<div class="tw"><table><thead><tr><th>Customer</th><th>Premises</th><th>Boards</th><th>Connected</th><th></th></tr></thead><tbody>' + due.map(function (g) {
-      var a = g[0], wait = a.merge ? mergeMembers(a).filter(function (x) { return x.status === 'Pending Connection' || x.status === 'Work Order'; }).length : 0;
-      return '<tr><td><b>' + esc(a.customer.name) + '</b><div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(siteText(a.location)) + '</td><td>' + g.map(function (x) { return '<div><b>' + esc(x.connection.boardName) + '</b> <span class="hint">' + x.connection.phase + ' · ' + esc(x.appNo) + '</span></div>'; }).join('') + (wait ? '<div class="hint">' + wait + ' more merged board(s) not connected yet</div>' : '') + '</td><td>' + fmtDate(a.connection.date) + '</td><td class="right"><button class="btn sm pri" ' + oc('handoverModal', a.id) + '>Hand over' + (g.length > 1 ? ' ' + g.length + ' boards' : '') + '</button></td></tr>';
-    }).join('') + '</tbody></table></div>' : '<div class="empty">Every connected board has a signed handover</div>') + '</div>' +
+      var a = g[0], wait = a.merge ? mergeMembers(a).filter(function (x) { return (x.status === 'Pending Connection' && !x.connDraft) || x.status === 'Work Order'; }).length : 0, dr = g.some(function (x) { return x._draft; });
+      return '<tr><td><b>' + esc(a.customer.name) + '</b><div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(siteText(a.location)) + '</td><td>' + g.map(function (x) { return '<div><b>' + esc(x.connection.boardName) + '</b> <span class="hint">' + x.connection.phase + ' · ' + esc(x.appNo) + '</span></div>'; }).join('') + (wait ? '<div class="hint">' + wait + ' more merged board(s) not connected yet</div>' : '') + '</td><td>' + fmtDate(a.connection.date) + (dr ? '<div><span class="badge b-warn">Not complete until signed</span></div>' : '') + '</td><td class="right"><button class="btn sm pri" ' + oc('handoverModal', a.id) + '>Hand over' + (g.length > 1 ? ' ' + g.length + ' boards' : '') + '</button></td></tr>';
+    }).join('') + '</tbody></table></div>' : '<div class="empty">No handover is waiting for a signature</div>') + '</div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:10px"><h2 style="margin:0">Signed handovers</h2><input id="ho-q" placeholder="Search customer, board, number…" style="width:260px" value="' + esc(UI.hoQ) + '" onchange="UI.hoQ=this.value;render(true)"></div>' + (docs.length ? '<div class="tw"><table><thead><tr><th>Handover</th><th>Customer</th><th>Received by</th><th>Boards</th><th>Technician</th></tr></thead><tbody>' + docs.map(function (h) {
       return '<tr class="click" ' + oc('viewHandover', h.id) + '><td><b>' + esc(h.no) + '</b><div class="hint">' + fmtDate(h.date) + '</div></td><td>' + esc(h.customer.name) + '<div class="hint">' + esc(h.premises) + '</div></td><td>' + esc(h.receiver.name) + '<div class="hint">' + esc(h.receiver.idNo) + '</div></td><td>' + h.boards.map(function (b) { return esc(b.boardName); }).join(', ') + '</td><td>' + esc(h.technician) + '</td></tr>';
     }).join('') + '</tbody></table></div>' : '<div class="empty">' + (q ? 'No match' : 'No signed handovers yet') + '</div>') + '</div>';
 }
 function handoverModal(id) {
-  var a = getApp(id); if (!a || a.status !== 'Connected') return toast('The board must be connected first', true);
-  var mem = a.merge ? connectedMembers(a) : [a], n = mvNow(), wait = a.merge ? mergeMembers(a).filter(function (x) { return x.status === 'Pending Connection' || x.status === 'Work Order'; }) : [];
-  C = { appId: id, date: today(), time: n.time, on: {}, b: {}, r: { name: a.contact.name, idNo: normId(a.contact.name) === normId(a.customer.name) ? a.customer.idNo : '', phone: a.contact.phone, email: a.contact.email || '', role: normId(a.contact.name) === normId(a.customer.name) ? 'Applicant' : 'Contact person' }, technician: a.connection.technician || officer(), remarks: '', mode: 'screen', ink: { cust: 0, tech: 0 }, img: {}, paper: null };
-  mem.forEach(function (x) { C.on[x.id] = true; C.b[x.id] = { reading: '', note: '' }; });
+  var a = getApp(id); if (!a || (a.status !== 'Connected' && !awaitingSign(a))) return toast('Enter the connection details first', true);
+  var mem = handoverMembers(a), dr = mem.filter(function (x) { return x._draft; }), n = mvNow(), wait = a.merge ? mergeMembers(a).filter(function (x) { return (x.status === 'Pending Connection' && !x.connDraft) || x.status === 'Work Order'; }) : [];
+  if (!mem.length) return toast('Enter the connection details first', true);
+  C = { appId: id, mem: mem, draft: dr.length, date: today(), time: n.time, on: {}, b: {}, r: { name: a.contact.name, idNo: normId(a.contact.name) === normId(a.customer.name) ? a.customer.idNo : '', phone: a.contact.phone, email: a.contact.email || '', role: normId(a.contact.name) === normId(a.customer.name) ? 'Applicant' : 'Contact person' }, technician: mem[0].connection.technician || officer(), remarks: '', mode: 'screen', ink: { cust: 0, tech: 0 }, img: {}, paper: null };
+  mem.forEach(function (x) { C.on[x.id] = true; C.b[x.id] = { reading: x._draft && hasMeter(x.connection) ? x.connection.reading : '', note: '' }; });
   var inp = function (x, k, extra) { return '<input data-k="b.' + x.id + '.' + k + '" ' + (extra || '') + '>'; };
-  var body = '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(a.customer.name) + ' · ID ' + esc(a.customer.idNo) + ' · ☎ ' + esc(a.customer.phone) + '</dd><dt>Premises</dt><dd>' + esc(siteText(a.location)) + '</dd></dl></div>' +
+  var body = (dr.length ? '<div class="pill-note info" style="margin:0 0 12px"><b>The connection is completed when the customer signs.</b> If you close this now, the details are kept and the handover stays in “To connect”.</div>' : '') + '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(a.customer.name) + ' · ID ' + esc(a.customer.idNo) + ' · ☎ ' + esc(a.customer.phone) + '</dd><dt>Premises</dt><dd>' + esc(siteText(a.location)) + '</dd></dl></div>' +
     '<h3>' + (mem.length > 1 ? 'Boards handed over — ' + mem.length + ' merged applications, one document' : 'Board handed over') + '</h3>' + (wait.length ? '<div class="pill-note" style="margin:0 0 10px">' + wait.map(function (x) { return esc(x.appNo); }).join(', ') + ' in this merge ' + (wait.length > 1 ? 'are' : 'is') + ' not connected yet and will need another handover.</div>' : '') +
     mem.map(function (x) {
       var c = x.connection, bx = (c.boxes || []).map(function (y) { return (+y.qty || 1) + ' × ' + y.name; }).join(', ');
-      return '<div class="sec ho-board"><label class="flex" style="margin-bottom:10px">' + (mem.length > 1 ? '<input type="checkbox" style="width:auto" data-k="on.' + x.id + '">' : '') + '<b>' + esc(c.boardName) + '</b><span class="badge">' + c.phase + ' phase</span><span class="hint">' + esc(x.appNo) + ' · ' + meterLbl(c) + ' · connected ' + fmtDate(c.date) + ' · cable ' + c.cableLength + ' m' + (c.kva ? ' · ' + c.kva.amps + ' A' : '') + (bx ? ' · ' + esc(bx) : '') + ' · disconnection ' + fmtDate(x.disconnection.scheduledDate) + '</span></label><div class="grid g2">' + (hasMeter(c) ? '<div class="field"><label>Meter reading at handover <span class="req">*</span></label>' + inp(x, 'reading', 'type="number" step="any" min="' + handoverMin(x) + '" placeholder="Last recorded: ' + handoverMin(x) + '"') + '</div>' : '') + '<div class="field"><label>Remarks</label>' + inp(x, 'note') + '</div></div></div>';
+      return '<div class="sec ho-board"><label class="flex" style="margin-bottom:10px">' + (mem.length > 1 ? '<input type="checkbox" style="width:auto" data-k="on.' + x.id + '">' : '') + '<b>' + esc(c.boardName) + '</b><span class="badge">' + c.phase + ' phase</span><span class="hint">' + esc(x.appNo) + ' · ' + meterLbl(c) + ' · connected ' + fmtDate(c.date) + ' · cable ' + c.cableLength + ' m' + (c.kva ? ' · ' + c.kva.amps + ' A' : '') + (bx ? ' · ' + esc(bx) : '') + ' · disconnection ' + fmtDate(x.disconnection.scheduledDate) + '</span></label><div class="grid g2">' + (hasMeter(c) && x._draft ? '<div class="field"><label>Meter reading</label><input readonly value="' + esc(c.reading) + '" aria-label="Meter reading ' + esc(c.boardName) + '"></div>' : hasMeter(c) ? '<div class="field"><label>Meter reading at handover <span class="req">*</span></label>' + inp(x, 'reading', 'type="number" step="any" min="' + handoverMin(x) + '" placeholder="Last recorded: ' + handoverMin(x) + '"') + '</div>' : '') + '<div class="field"><label>Remarks</label>' + inp(x, 'note') + '</div></div></div>';
     }).join('') +
     '<div class="sec"><h3>Applicable charges</h3><div id="ho-charges"></div></div>' +
     '<div class="sec"><h3>Received by</h3><div class="flex" style="margin-bottom:10px"><button class="btn sm" onclick="hoFill(\'customer\')">Applicant</button><button class="btn sm" onclick="hoFill(\'contact\')">Site contact</button><button class="btn sm" onclick="hoFill(\'\')">Someone else</button></div><div class="grid g2">' + fld('Full name', 'r.name', { req: 1 }) + fld('ID card no', 'r.idNo', { req: 1 }) + fld('Phone', 'r.phone', { req: 1, type: 'tel' }) + fld('Email', 'r.email', { type: 'email' }) + fld('Receiving as', 'r.role', { cls: 'span2', options: ['Applicant', 'Contact person', 'Authorised representative', 'Site supervisor', 'Family member', 'Other'] }) + '</div></div>' +
     '<div class="grid g3">' + fld('Handover date', 'date', { type: 'date', req: 1, max: today() }) + fld('Time', 'time', { type: 'time' }) + fld('Technician', 'technician', { req: 1 }) + fld('Remarks', 'remarks', { cls: 'span3' }) + '</div>' +
     '<div class="sec mt"><h3>Customer agrees</h3><div class="ho-terms">' + esc(S.settings.handoverTerms) + '</div></div><div id="ho-sign"></div><div class="err mt" id="ho-err"></div>';
-  openModal('Board handover', body, { wide: true, foot: '<button class="btn" style="margin-right:auto" onclick="printBlankHandover()">Print form to sign on paper</button><button class="btn" onclick="closeModal()">Later</button><button class="btn ok" id="ho-save" onclick="saveHandover()">Save signed handover</button>' });
+  openModal(dr.length ? 'Board handover — sign to complete the connection' : 'Board handover', body, { wide: true, foot: '<span class="flex" style="margin-right:auto"><button class="btn" onclick="printBlankHandover()">Print form to sign on paper</button>' + (dr.length ? '<button class="btn bad" ' + oc('discardDraft', id) + '>Discard</button>' : '') + '</span>' + (dr.length ? '<button class="btn" ' + oc('editDraft', id) + '>← Edit connection</button>' : '<button class="btn" onclick="closeModal()">Later</button>') + '<button class="btn ok" id="ho-save" onclick="saveHandover()">' + (dr.length ? 'Complete connection' : 'Save signed handover') + '</button>' });
   bindInputs(topModal(), C, function (k) { if (k.indexOf('on.') === 0) hoCharges(); }); hoCharges(); hoSign();
 }
 function handoverMin(x) { return x.lastReading != null ? +x.lastReading : +x.connection.reading; }
@@ -1717,10 +1737,10 @@ function sigInit(k) {
 function sigClear(k) { var cv = M('#sig-' + k); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); C.ink[k] = 0; delete C.img[k]; }
 function hoRecord() {
   var a = getApp(C.appId), main = a.merge ? mergeMain(a) : a, acc = accountFor(a);
-  var mem = (a.merge ? connectedMembers(a) : [a]).filter(function (x) { return C.on[x.id]; });
+  var mem = C.mem.filter(function (x) { return C.on[x.id]; });
   return { id: uid(), no: '', at: Date.now(), by: officer() || 'Staff', date: C.date, time: C.time || '', mainAppNo: main.appNo, merged: mem.length > 1, premises: siteText(a.location), customer: { name: a.customer.name, idNo: a.customer.idNo, phone: a.customer.phone, accountNo: acc ? acc.accountNo : '' },
     receiver: { name: String(C.r.name || '').trim(), idNo: String(C.r.idNo || '').trim(), phone: String(C.r.phone || '').trim(), email: String(C.r.email || '').trim(), role: C.r.role }, technician: String(C.technician || '').trim(), remarks: String(C.remarks || '').trim(), terms: S.settings.handoverTerms, mode: C.mode,
-    boards: mem.map(function (x) { var c = x.connection, b = C.b[x.id]; return { appId: x.id, appNo: x.appNo, boardName: c.boardName, meterNo: c.meterNo, phase: c.phase, connDate: c.date, startReading: hasMeter(c) ? c.reading : '', reading: hasMeter(c) ? b.reading : '', minReading: handoverMin(x), discDate: x.disconnection.scheduledDate, cable: c.cableLength + ' m' + (c.cableSize ? ' · ' + c.cableSize : ''), amps: c.kva ? c.kva.amps : '', boxes: (c.boxes || []).map(function (y) { return (+y.qty || 1) + ' × ' + y.name; }).join(', '), tariff: getTariff(x.tariffId).name, charges: boardCharges(x), note: String(b.note || '').trim() }; }) };
+    boards: mem.map(function (x) { var c = x.connection, b = C.b[x.id]; return { appId: x.id, appNo: x.appNo, boardId: c.boardId, draft: !!x._draft, draftAt: x._at || 0, boardName: c.boardName, meterNo: c.meterNo, phase: c.phase, connDate: c.date, startReading: hasMeter(c) ? c.reading : '', reading: hasMeter(c) ? b.reading : '', minReading: handoverMin(x), discDate: x.disconnection.scheduledDate, cable: c.cableLength + ' m' + (c.cableSize ? ' · ' + c.cableSize : ''), amps: c.kva ? c.kva.amps : '', boxes: (c.boxes || []).map(function (y) { return (+y.qty || 1) + ' × ' + y.name; }).join(', '), tariff: getTariff(x.tariffId).name, charges: boardCharges(x), note: String(b.note || '').trim() }; }) };
 }
 async function saveHandover() {
   var err = M('#ho-err'), h = hoRecord(), me = C;
@@ -1736,11 +1756,12 @@ async function saveHandover() {
   M('#ho-save').disabled = true;
   try {
     h.no = nextNo('HO', allHandovers(), 'no');
-    var att = async function (data, name, mime, size) { var id = uid(); await saveAttachment({ id: id, appId: me.appId, type: 'handover', name: name, mime: mime, size: size, data: data }); return id; };
+    var stored = me.stored = me.stored || {}, att = async function (data, name, mime, size) { var key = name.slice(-14) + data.length; if (stored[key]) return stored[key]; var id = uid(); stored[key] = id; await saveAttachment({ id: id, appId: me.appId, type: 'handover', name: name, mime: mime, size: size, data: data }); return id; };
     if (me.mode === 'screen') { h.sigCust = await att(me.img.cust, h.no + '-customer.png', 'image/png', me.img.cust.length); if (me.img.tech && me.ink.tech >= 120) h.sigTech = await att(me.img.tech, h.no + '-technician.png', 'image/png', me.img.tech.length); }
     else { h.paper = await att(me.paper.data, me.paper.name, me.paper.mime, me.paper.size); h.paperName = me.paper.name; }
-    await saveMany(h.boards.map(function (b) { var a = clone(getApp(b.appId)); a.handovers = (a.handovers || []).concat([clone(h)]); logEntry(a, 'Board handover ' + h.no + ' signed by ' + h.receiver.name + (h.boards.length > 1 ? ' — ' + h.boards.length + ' boards on one document' : '')); return ['apps', a]; }));
-    closeModal(); toast('Handover ' + h.no + ' saved'); viewHandover(h.id);
+    var nd = h.boards.filter(function (b) { return b.draft; }).length;
+    await commitHandover(h, 'Board handover ' + h.no + ' signed by ' + h.receiver.name + (h.boards.length > 1 ? ' — ' + h.boards.length + ' boards on one document' : ''));
+    closeModal(); toast(nd ? nd + (nd > 1 ? ' boards' : ' board') + ' connected — handover ' + h.no + ' signed' : 'Handover ' + h.no + ' saved'); viewHandover(h.id);
   } catch (e) { console.error(e); err.textContent = e.message || 'Could not save the handover.'; var s = M('#ho-save'); if (s) s.disabled = false; }
 }
 async function hoSigs(h) { var o = {}; if (h.sigCust) o.cust = ((await getAttachment(h.sigCust)) || {}).data; if (h.sigTech) o.tech = ((await getAttachment(h.sigTech)) || {}).data; return o; }
@@ -1902,7 +1923,7 @@ function viewTechnical() {
     h += bulkBanner(pend);
     h += pend.length ? '<div class="tw"><table><thead><tr><th>Connection date</th><th>App no</th><th>Customer / contact</th><th>Site</th><th>Phase</th><th>Planned</th><th>Deposit</th><th></th></tr></thead><tbody>' + pend.map(function (a) {
       var late = a.reqConnDate < t, isT = a.reqConnDate === t, blocked = a.deposit.status === 'Pending' , sb = a.requiresSurvey && !surveyOk(a), hold = topupDue(a) > 0, holdBlk = hold && !canBillLater();
-      return '<tr><td><b>' + fmtDate(a.reqConnDate) + '</b>' + ' ' + (late ? '<span class="badge b-bad">Overdue</span>' : isT ? '<span class="badge b-info">Today</span>' : '') + ((a.workOrder || {}).priority === 'Urgent' ? ' <span class="badge b-bad">Urgent</span>' : '') + '</td><td>' + link(a.appNo, 'viewApp', a.id) + (a.merge ? '<div>' + mergeTag(a) + '</div>' : '') + ((a.workOrder || {}).technician ? '<div class="hint">' + esc(a.workOrder.technician) + '</div>' : '') + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + a.location.phase + '</td><td>' + diffDays(a.reqConnDate, a.reqDiscDate) + ' days</td><td>' + depositBadge(a.deposit) + (expressDue(a) > 0 ? '<div class="hint">Express ' + money(expressDue(a)) + '</div>' : '') + (hold ? '<div><span class="badge b-warn" title="Additional deposit to collect">⏸ On hold · deposit ' + money(topupDue(a)) + '</span></div>' : '') + '</td><td class="right" style="white-space:nowrap">' + surveyCell(a) + '<button class="btn sm pri" ' + (blocked ? 'disabled title="' + 'Deposit not collected"' : sb ? 'disabled title="Site survey must be completed and the quotation accepted first"' : holdBlk ? 'disabled title="On hold until the additional box deposit is collected"' : oc('connectModal', a.id)) + '>' + (hold && !holdBlk ? 'Connect (senior staff)' : 'Connect') + '</button></td></tr>';
+      return '<tr><td><b>' + fmtDate(a.reqConnDate) + '</b>' + ' ' + (late ? '<span class="badge b-bad">Overdue</span>' : isT ? '<span class="badge b-info">Today</span>' : '') + ((a.workOrder || {}).priority === 'Urgent' ? ' <span class="badge b-bad">Urgent</span>' : '') + (awaitingSign(a) ? '<div><span class="badge b-warn">Waiting for signature</span></div>' : '') + '</td><td>' + link(a.appNo, 'viewApp', a.id) + (a.merge ? '<div>' + mergeTag(a) + '</div>' : '') + ((a.workOrder || {}).technician ? '<div class="hint">' + esc(a.workOrder.technician) + '</div>' : '') + '</td><td>' + esc(a.customer.name) + '<div class="hint">☎ ' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</div></td><td>' + esc(a.location.address) + '<div class="hint">' + esc(islandName(a.location)) + (a.location.atoll ? ' · ' + esc(a.location.atoll) : '') + '</div></td><td>' + a.location.phase + '</td><td>' + diffDays(a.reqConnDate, a.reqDiscDate) + ' days</td><td>' + depositBadge(a.deposit) + (expressDue(a) > 0 ? '<div class="hint">Express ' + money(expressDue(a)) + '</div>' : '') + (hold ? '<div><span class="badge b-warn" title="Additional deposit to collect">⏸ On hold · deposit ' + money(topupDue(a)) + '</span></div>' : '') + '</td><td class="right" style="white-space:nowrap">' + (awaitingSign(a) ? '<button class="btn sm ok" ' + oc('handoverModal', a.id) + '>✍ Sign handover</button> ' : surveyCell(a)) + '<button class="btn sm' + (awaitingSign(a) ? '' : ' pri') + '" ' + (blocked ? 'disabled title="' + 'Deposit not collected"' : sb ? 'disabled title="Site survey must be completed and the quotation accepted first"' : holdBlk ? 'disabled title="On hold until the additional box deposit is collected"' : oc('connectModal', a.id)) + '>' + (awaitingSign(a) ? 'Edit' : hold && !holdBlk ? 'Connect (senior staff)' : 'Connect') + '</button></td></tr>';
     }).join('') + '</tbody></table></div>' : '<div class="card empty">No work orders waiting for connection. They appear here when Work Order sends them.</div>';
   } else if (UI.techTab === 'connected') {
     h += conn.length ? '<div class="tw"><table><thead><tr><th>Board</th><th>App no</th><th>Customer / contact</th><th>Site</th><th>Connected</th><th>Days</th><th>Disconnect on</th><th></th></tr></thead><tbody>' + conn.map(function (a) {
@@ -1956,17 +1977,84 @@ function techDoneHtml() {
 function refreshDone(keepFocus) { var w = $('#done-wrap'); if (!w) return; var pos = keepFocus ? $('#done-wrap .toolbar input').selectionStart : null; w.innerHTML = techDoneHtml(); if (keepFocus) { var i = $('#done-wrap .toolbar input'); i.focus(); i.setSelectionRange(pos, pos); } }
 
 /* ----- Connect ----- */
-function availableBoards() { return S.boards.filter(function (b) { return b.kind !== 'box' && b.status === 'Available' && !boardInUse(b.id); }); }
+/* ----- Connect → customer signs the handover → connection complete -----
+   The entered details wait on the application as connDraft (its board is kept aside). The board, the start date
+   and the charges only become live together with the signed handover. */
+function availableBoards(own) { return S.boards.filter(function (b) { if (b.kind === 'box' || b.status !== 'Available' || boardInUse(b.id)) return false; var h = draftHolder(b.id); return !h || (own || []).indexOf(h.id) >= 0; }); }
+function awaitingSign(a) { return a.status === 'Pending Connection' && !!a.connDraft; }
+function draftHolder(boardId) { return S.apps.find(function (a) { return awaitingSign(a) && a.connDraft.boardId === boardId; }); }
+/* the application and board as they will be once connected */
+function applyConn(x0, bd, d) {
+  var a = clone(x0), b = clone(bd), rt = rates(b), free = freeLen(b.phase), len = +d.len, ex = r2(Math.max(0, len - free)), cab = ex > 0 ? S.settings.cables.find(function (c) { return c.id === d.cableId; }) : null;
+  var kva = a.kvaCharge && +d.amps > 0 ? kvaCalc(b.phase, d.amps, S.settings.kvaRate) : null, days = diffDays(d.date, d.disc), start = hasMeter(b) ? +b.reading || 0 : 0;
+  a.connection = { boardId: b.id, boardName: b.name, meterNo: b.meterNo, phase: b.phase, date: d.date, reading: start, cableLength: len, freeLength: free, excessLength: ex, cableId: cab ? cab.id : '', cableSize: cab ? cab.size : '', cableRate: cab ? +cab.rate : 0, connCharge: rt.connCharge, discCharge: rt.discCharge, dailyRent: rt.dailyRent, technician: d.technician, remarks: d.remarks, plannedDays: days, kva: kva, boxes: clone(d.boxes || []), at: Date.now() };
+  if (kva) a.kvaCharge.amps = +d.amps;
+  var e = expressCalc(submittedOf(a), d.date), paid = a.express ? +a.express.paid || 0 : 0, held = a.deposit.status === 'Held';
+  if (e.amount > paid) { a.connection.expressExtra = { amount: r2(e.amount - paid), reason: e.reason, viaDeposit: held }; logEntry(a, 'Express charge ' + money(a.connection.expressExtra.amount) + (held ? ' to be deducted from the deposit on the final bill — ' : ' added to the first bill — ') + e.reason); }
+  /* box deposit: collected while on hold → tie it to this connection; otherwise senior staff "bill later" */
+  a.depositTopups = (a.depositTopups || []).filter(function (x) { return !(x.preConn && x.status === 'Pending'); });
+  if ((d.boxes || []).length) a.depositTopups.forEach(function (x) { if (x.preConn && x.status === 'Collected' && !x.applied) x.applied = true; });
+  if (d.boxDep) { a.depositTopups.push({ id: uid(), boxName: d.boxDep.name, amount: d.boxDep.amount, status: 'Bill later', approvedBy: d.boxDep.by, approvedAt: Date.now() }); logEntry(a, 'Additional box deposit ' + money(d.boxDep.amount) + ' not collected — connected on senior staff approval (' + d.boxDep.by + '); deposit will be added to the next bill'); }
+  if ((d.svc || []).length) a.addServices = (a.addServices || []).concat(clone(d.svc));
+  a.lastReading = start; a.billedUpTo = ''; a.disconnection = { scheduledDate: d.disc }; a.status = 'Connected'; delete a.pendingConn; delete a.connDraft;
+  logEntry(a, 'Connected ' + b.name + ' (' + startTxt(b) + ', cable ' + len + ' m) — disconnection scheduled ' + fmtDate(d.disc));
+  b.status = 'Connected'; b.currentAppId = a.id; return { a: a, b: b };
+}
+/* preview only — never saved */
+function draftView(a) { var b = getBoard(a.connDraft.boardId); if (!b) return null; var v = applyConn(a, b, a.connDraft.d).a; v._draft = true; v._at = a.connDraft.at; return v; }
+/* list: [{ id, d, form }] — keep the details, then ask for the signature */
+async function toSign(list) {
+  await saveMany(list.map(function (x) {
+    var a = clone(getApp(x.id)); a.connDraft = { boardId: x.d.boardId, d: x.d, form: x.form, at: Date.now(), by: officer() || 'Staff' };
+    logEntry(a, 'Connection details entered for ' + getBoard(x.d.boardId).name + ' — waiting for the customer to sign the handover'); return ['apps', a];
+  }));
+  closeModal(); handoverModal(list[0].id);
+}
+async function discardDraft(id) {
+  var l = woGroup(getApp(id)).filter(function (x) { return awaitingSign(x) && C.on[x.id]; }); if (!l.length) return toast('Tick the board to discard', true);
+  if (!confirm('Discard the entered connection for ' + l.map(function (x) { return x.appNo; }).join(', ') + '? The board is released and the details must be entered again.')) return;
+  await saveMany(l.map(function (x) { var a = clone(x); delete a.connDraft; logEntry(a, 'Entered connection details discarded before signing'); return ['apps', a]; })); closeModal(); toast('Connection details discarded');
+}
+function editDraft(id) { var a = getApp(id); closeModal(); if (woGroup(a).filter(awaitingSign).length > 1 && bulkMembers(a).length > 1) bulkConnectModal(id); else connectModal(id); }
+/* boards covered by a handover: connections waiting for the signature + connected boards of the same merge still unsigned */
+function handoverMembers(a) {
+  var g = woGroup(a); return g.map(function (x) { return awaitingSign(x) ? draftView(x) : x.status === 'Connected' && (a.status === 'Connected' && !g.some(awaitingSign) || handoverDue(x)) ? x : null; }).filter(Boolean);
+}
+/* everything is saved together: board, connection and signed handover */
+async function commitHandover(h, sign) {
+  var done = [], build = function (b, x, bd) {
+    if (!x) throw new Error(b.appNo + ' was not found.');
+    if (!b.draft) { if (x.status !== 'Connected') throw new Error(b.appNo + ' is no longer connected.'); return { a: clone(x) }; }
+    if (!awaitingSign(x) || x.connDraft.at !== b.draftAt) throw new Error(b.appNo + ': the connection details were changed. Close this and open the handover again.');
+    if (!bd || bd.status !== 'Available') throw new Error(b.boardName + ' is not available any more. Nothing was connected.');
+    if (String(bd.meterNo) !== String(b.meterNo) || (hasMeter(bd) && +bd.reading !== +b.reading)) throw new Error(b.boardName + ': the meter or reading was changed. Close this and open the handover again.');
+    if (depositDue(x) > 0) throw new Error(b.appNo + ': the deposit is not collected.');
+    if (x.requiresSurvey && !surveyOk(x)) throw new Error(b.appNo + ': the site survey is not complete.');
+    return applyConn(x, bd, x.connDraft.d);
+  }, finish = function (z) { z.a.handovers = (z.a.handovers || []).concat([clone(h)]); logEntry(z.a, sign); stamp(z.a); if (z.b) stamp(z.b); return z; };
+  if (MODE === 'firebase') {
+    await fdb.runTransaction(async function (tx) {
+      var rd = [], i; done = [];
+      for (i = 0; i < h.boards.length; i++) { var b = h.boards[i], as = await tx.get(fdb.collection(COLS.apps).doc(b.appId)), bs = b.draft ? await tx.get(fdb.collection(COLS.boards).doc(b.boardId)) : null; rd.push([as.exists ? normApp(as.data()) : null, bs && bs.exists ? bs.data() : null]); }
+      h.boards.forEach(function (b, k) { done.push(finish(build(b, rd[k][0], rd[k][1]))); });
+      done.forEach(function (z) { if (z.b) tx.set(fdb.collection(COLS.boards).doc(z.b.id), clone(z.b)); tx.set(fdb.collection(COLS.apps).doc(z.a.id), clone(z.a)); });
+    });
+    done.forEach(function (z) { if (z.b) upsertLocal('boards', clone(z.b)); upsertLocal('apps', clone(z.a)); }); LAST_HASH = ''; render();
+  } else {
+    done = h.boards.map(function (b) { return finish(build(b, getApp(b.appId), b.draft ? getBoard(b.boardId) : null)); }); var items = [];
+    done.forEach(function (z) { if (z.b) items.push(['boards', z.b]); items.push(['apps', z.a]); }); await saveMany(items);
+  }
+}
 function connectModal(appId) {
   var a = getApp(appId); if (!a) return;
   if (a.status !== 'Pending Connection') return toast('This application is not waiting for connection', true);
   if (a.deposit.status === 'Pending') return toast('Deposit must be collected in the Applications module before connection', true);
   if (a.requiresSurvey && !surveyOk(a)) return toast('Site survey must be completed and the quotation accepted before connection (' + (a.survey ? a.survey.status : 'survey not done') + ')', true);
   if (topupDue(a) > 0 && !canBillLater()) return toast('Connection on hold — additional deposit of ' + money(topupDue(a)) + ' must be collected in Applications first', true);
-  var t = today(), ph = a.location.phase, pc = a.pendingConn || {};
-  C = { appId: appId, boardId: '', date: pc.date && pc.date >= t ? pc.date : (a.reqConnDate && a.reqConnDate > t ? a.reqConnDate : t), reading: '', cableLength: pc.cableLength != null ? pc.cableLength : '', cableId: pc.cableId || '', discDate: pc.discDate || a.reqDiscDate, technician: pc.technician || (a.workOrder || {}).technician || officer(), remarks: pc.remarks || '', svc: clone(pc.svc || []), boxQty: clone(pc.boxQty || { Single: 0, Three: 0 }), kvaOn: !!a.kvaCharge, amps: pc.amps != null && pc.amps !== '' ? pc.amps : (a.kvaCharge ? a.kvaCharge.amps || '' : ''), kvaRate: +S.settings.kvaRate || 0, boxDepMode: 'hold', billLaterBy: officer() || '', _after: 'updateConnCalc' };
+  var t = today(), ph = a.location.phase, pc = (a.connDraft && a.connDraft.form) || a.pendingConn || {};
+  C = { appId: appId, boardId: '', date: a.connDraft ? pc.date : t, reading: '', cableLength: pc.cableLength != null ? pc.cableLength : '', cableId: pc.cableId || '', discDate: pc.discDate || a.reqDiscDate, technician: pc.technician || (a.workOrder || {}).technician || officer(), remarks: pc.remarks || '', svc: clone(pc.svc || []), boxQty: clone(pc.boxQty || { Single: 0, Three: 0 }), kvaOn: !!a.kvaCharge, amps: pc.amps != null && pc.amps !== '' ? pc.amps : (a.kvaCharge ? a.kvaCharge.amps || '' : ''), kvaRate: +S.settings.kvaRate || 0, boxDepMode: 'hold', billLaterBy: officer() || '', _after: 'updateConnCalc' };
   /* only boards of the requested phase are offered */
-  var boards = availableBoards().filter(function (b) { return b.phase === ph; }), busy = S.boards.filter(function (b) { return b.kind !== 'box' && b.phase === ph && boardInUse(b.id); });
+  var boards = availableBoards([a.id]).filter(function (b) { return b.phase === ph; }), busy = S.boards.filter(function (b) { return b.kind !== 'box' && b.phase === ph && boardInUse(b.id); });
   if (pc.boardId && boards.some(function (b) { return b.id === pc.boardId; })) { C.boardId = pc.boardId; C.reading = getBoard(pc.boardId).reading; }
   var opt = function (b) { return '<option value="' + b.id + '">' + esc(b.name) + ' · ' + meterLbl(b) + ' · ' + money(rates(b).dailyRent) + '/day</option>'; };
   var sel = '<select data-k="boardId"><option value="">— Select available ' + ph + ' phase board —</option>' + boards.map(opt).join('') +
@@ -1980,7 +2068,7 @@ function connectModal(appId) {
     '<div class="field"><label>Cable size (for excess length)</label><select data-k="cableId" id="c-cable"></select><div class="hint" id="c-cable-hint"></div></div>' +
     fld('Scheduled disconnection date', 'discDate', { type: 'date', req: 1 }) + fld('Technician', 'technician', { req: 1 }) +
     fld('Remarks', 'remarks', { area: 1, cls: 'span2' }) + '</div><h3 class="mt">kVA charge <span class="hint">(chosen at application entry — enter the rating here)</span></h3><div id="c-kva"></div><h3 class="mt">Additional boxes under this meter <span class="hint">(optional — added only at connection)</span></h3><div id="c-boxes"></div><div id="c-boxdep"></div><h3 class="mt">Additional services &amp; items <span class="hint">(optional — provided during the connection)</span></h3><div id="xs-svc"></div><h3 class="mt">Estimated charges</h3><div class="calc" id="c-calc"></div><div id="c-err" class="err" style="margin-top:8px"></div>';
-  openModal('Connect temp board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="c-save" onclick="saveConnect()">Confirm connection</button>' });
+  openModal('Connect temp board', body, { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="c-save" onclick="saveConnect()">Continue to handover</button>' });
   bindInputs(topModal(), C, function (k) { if (k === 'boardId') { var b = getBoard(C.boardId); C.reading = b ? b.reading : ''; connReading(); C.cableId = ''; fillCables(); kvaRender(); } updateConnCalc(); });
   connReading(); fillCables(); kvaRender(); boxesRender(); xsRender('svc', 'updateConnCalc');
 }
@@ -2001,7 +2089,7 @@ function boxDepRender(a) {
       (later ? '<div class="grid g2 mt"><div class="field"><label>Approved by (senior staff) <span class="req">*</span></label><input value="' + esc(C.billLaterBy) + '" oninput="C.billLaterBy=this.value"></div></div>' : '') + '</div>';
   }
   el.innerHTML = h;
-  var btn = M('#c-save'); if (btn) btn.textContent = need > 0 && C.boxDepMode !== 'later' ? '⏸ Hold — request box deposit' : 'Confirm connection';
+  var btn = M('#c-save'); if (btn) btn.textContent = need > 0 && C.boxDepMode !== 'later' ? '⏸ Hold — request box deposit' : 'Continue to handover';
   return need;
 }
 function connReading() { var b = getBoard(C.boardId), e = M('[data-k="reading"]'); e.value = C.reading; e.closest('.field').style.display = b && !hasMeter(b) ? 'none' : ''; }
@@ -2046,6 +2134,7 @@ async function saveConnect() {
   if (!s) return err.textContent = 'Select a board.';
   if (s.b.phase !== s.a.location.phase) return err.textContent = 'Select a ' + s.a.location.phase + ' phase board (requested phase).';
   if (!C.date) return err.textContent = 'Enter connection date.';
+  if (C.date > today()) return err.textContent = 'The connection date cannot be in the future — the customer signs when the board is connected.';
   if (C.cableLength === '' || +C.cableLength < 0) return err.textContent = 'Enter cable length.';
   if (s.excess > 0 && !s.cab) return err.textContent = 'Cable exceeds free length — select the cable size.';
   var dd = diffDays(C.date, C.discDate);
@@ -2062,73 +2151,38 @@ async function saveConnect() {
     var ah = clone(s.a);
     ah.depositTopups = (ah.depositTopups || []).filter(function (x) { return !(x.preConn && x.status === 'Pending'); });
     ah.depositTopups.push({ id: uid(), boxName: boxSummary, amount: needDep, status: 'Pending', preConn: true, requestedBy: officer() || 'Staff', requestedAt: Date.now() });
-    ah.pendingConn = { boardId: s.b.id, date: C.date, cableLength: C.cableLength, cableId: C.cableId, discDate: C.discDate, technician: C.technician, remarks: C.remarks, svc: clone(C.svc || []), boxQty: clone(C.boxQty), amps: C.amps, at: Date.now() };
+    ah.pendingConn = { boardId: s.b.id, date: C.date, cableLength: C.cableLength, cableId: C.cableId, discDate: C.discDate, technician: C.technician, remarks: C.remarks, svc: clone(C.svc || []), boxQty: clone(C.boxQty), amps: C.amps, at: Date.now() }; delete ah.connDraft;
     logEntry(ah, 'Connection on hold — ' + boxSummary + ' added; additional box deposit ' + money(needDep) + ' to be collected by Applications before connecting');
     try { await saveDoc('apps', ah); closeModal(); toast('Connection on hold — box deposit ' + money(needDep) + ' sent to Applications for collection'); } catch (e) { M('#c-save').disabled = false; }
     return;
   }
-  var boxRecs = boxEntries().map(function (x) { return { id: 'box-' + x.ph, phase: x.ph, qty: x.q, name: x.ph + ' phase box', date: C.date, connCharge: x.t.connCharge, discCharge: x.t.discCharge, dailyRent: x.t.dailyRent, deposit: x.t.deposit, connBilled: false }; }), boxDocs = [];
-  if (boardInUse(s.b.id) || s.b.status !== 'Available') return err.textContent = s.b.name + ' is in use — it must be disconnected before it can be connected again.';
+  var boxRecs = boxEntries().map(function (x) { return { id: 'box-' + x.ph, phase: x.ph, qty: x.q, name: x.ph + ' phase box', date: C.date, connCharge: x.t.connCharge, discCharge: x.t.discCharge, dailyRent: x.t.dailyRent, deposit: x.t.deposit, connBilled: false }; });
+  var hd = draftHolder(s.b.id); if (boardInUse(s.b.id) || s.b.status !== 'Available' || (hd && hd.id !== s.a.id)) return err.textContent = s.b.name + (hd ? ' is kept for ' + hd.appNo + ', which is waiting for a signature.' : ' is in use — it must be disconnected before it can be connected again.');
   M('#c-save').disabled = true;
-  var a = clone(s.a);
-  a.connection = { boardId: s.b.id, boardName: s.b.name, meterNo: s.b.meterNo, phase: s.b.phase, date: C.date, reading: +s.b.reading, cableLength: s.len, freeLength: s.free, excessLength: s.excess, cableId: s.cab ? s.cab.id : '', cableSize: s.cab && s.excess > 0 ? s.cab.size : '', cableRate: s.cab && s.excess > 0 ? +s.cab.rate : 0, connCharge: rates(s.b).connCharge, discCharge: rates(s.b).discCharge, dailyRent: rates(s.b).dailyRent, technician: C.technician, remarks: C.remarks, plannedDays: dd, estimate: C._estimate, at: Date.now() };
-  var exA = expressCalc(submittedOf(a), C.date), paidA = a.express ? +a.express.paid || 0 : 0;
-  if (exA.amount > paidA) { a.connection.expressExtra = { amount: r2(exA.amount - paidA), reason: exA.reason, viaDeposit: a.deposit.status === 'Held' }; logEntry(a, 'Express charge ' + money(a.connection.expressExtra.amount) + (a.deposit.status === 'Held' ? ' to be deducted from the deposit on the final bill — ' : ' added to the first bill — ') + exA.reason + (paidA ? ' (' + money(paidA) + ' already paid)' : '')); }
-  a.disconnection = { scheduledDate: C.discDate }; a.billedUpTo = ''; a.status = 'Connected';
-  a.connection.kva = C.kvaOn && +C.amps > 0 ? kvaCalc(s.b.phase, C.amps, C.kvaRate) : null;
-  if (a.kvaCharge && C.kvaOn) a.kvaCharge.amps = +C.amps;
-  a.connection.boxes = boxRecs;
-  /* box deposit: already collected on hold → tie it to this connection; otherwise senior staff "bill later" */
-  a.depositTopups = (a.depositTopups || []).filter(function (x) { return !(x.preConn && x.status === 'Pending'); });
-  if (boxRecs.length) a.depositTopups.forEach(function (x) { if (x.preConn && x.status === 'Collected' && !x.applied) x.applied = true; });
-  if (needDep > 0) { a.depositTopups.push({ id: uid(), boxName: boxSummary, amount: needDep, status: 'Bill later', approvedBy: String(C.billLaterBy).trim(), approvedAt: Date.now() }); logEntry(a, 'Additional box deposit ' + money(needDep) + ' not collected — connected on senior staff approval (' + String(C.billLaterBy).trim() + '); deposit will be added to the next bill'); }
-  delete a.pendingConn;
-  if (svcRows.length) { a.addServices = (a.addServices || []).concat(svcRows); }
-  try {
-    if (MODE === 'firebase') {
-      /* transaction: board must still be Available; start reading taken from the board record (carried forward) */
-      var bref = fdb.collection(COLS.boards).doc(s.b.id), aref = fdb.collection(COLS.apps).doc(a.id), saved = null;
-      await fdb.runTransaction(async function (tx) {
-        var snap = await tx.get(bref); if (!snap.exists) throw new Error('Board not found');
-        var bd = snap.data(); if (bd.status !== 'Available') throw new Error(bd.name + ' is in use — it must be disconnected first');
-        a.connection.reading = +bd.reading; a.lastReading = +bd.reading;
-        logEntry(a, 'Connected ' + bd.name + ' (' + startTxt(bd) + ', cable ' + s.len + ' m) — disconnection scheduled ' + fmtDate(C.discDate));
-        stamp(a); bd.status = 'Connected'; bd.currentAppId = a.id; stamp(bd); saved = bd;
-        tx.set(bref, bd); tx.set(aref, clone(a));
-      });
-      upsertLocal('boards', saved); upsertLocal('apps', clone(a)); LAST_HASH = ''; render();
-    } else {
-      var b = clone(getBoard(s.b.id)); a.lastReading = +b.reading;
-      logEntry(a, 'Connected ' + b.name + ' (' + startTxt(b) + ', cable ' + s.len + ' m) — disconnection scheduled ' + fmtDate(C.discDate));
-      b.status = 'Connected'; b.currentAppId = a.id;
-      await saveMany([['boards', b], ['apps', a]]);
-    }
-    if (boxDocs.length) await saveMany(boxDocs.map(function (d) { return ['boards', d]; }));
-    closeModal(); toast(s.b.name + ' connected' + (boxRecs.length ? ' with ' + boxRecs.length + ' additional box(es)' : ''));
-    var left = a.merge ? mergeMembers(getApp(a.id)).filter(function (x) { return x.status === 'Pending Connection'; }).length : 0;
-    if (!left) handoverModal(a.id); else toast(s.b.name + ' connected — ' + left + ' merged board(s) still to connect, then hand over together');
-  } catch (e) { console.error(e); err.textContent = e.message; M('#c-save').disabled = false; }
+  var d = { boardId: s.b.id, date: C.date, len: s.len, cableId: C.cableId, disc: C.discDate, technician: String(C.technician).trim(), remarks: C.remarks || '', amps: C.kvaOn ? C.amps : '', svc: svcRows, boxes: boxRecs, boxDep: needDep > 0 ? { amount: needDep, name: boxSummary, by: String(C.billLaterBy).trim() } : null };
+  try { await toSign([{ id: s.a.id, d: d, form: { boardId: s.b.id, date: C.date, cableLength: C.cableLength, cableId: C.cableId, discDate: C.discDate, technician: C.technician, remarks: C.remarks, svc: clone(C.svc || []), boxQty: clone(C.boxQty), amps: C.amps } }]); }
+  catch (e) { console.error(e); err.textContent = e.message; var sb = M('#c-save'); if (sb) sb.disabled = false; }
 }
 /* ----- Bulk connection: all merged boards that are with the connection team, in one form ----- */
 function bulkBlock(a) {
   if (depositDue(a) > 0) return 'Deposit not collected';
   if (a.requiresSurvey && !surveyOk(a)) return 'Site survey not complete';
   if (topupDue(a) > 0) return 'Additional deposit of ' + money(topupDue(a)) + ' to collect';
-  if (a.pendingConn || preConnCredit(a) > 0) return 'Has additional boxes — use Connect for this one';
+  if (a.pendingConn || preConnCredit(a) > 0 || (a.connDraft && ((a.connDraft.d.boxes || []).length || (a.connDraft.d.svc || []).length))) return 'Has additional boxes or services — use Connect for this one';
   return '';
 }
 function bulkMembers(a) { return a && a.merge ? mergeMembers(a).filter(function (x) { return x.status === 'Pending Connection'; }) : []; }
 function bulkBanner(pend) {
   var seen = {}; return pend.map(function (a) {
     if (!a.merge || seen[a.merge.groupId]) return ''; seen[a.merge.groupId] = 1; var m = bulkMembers(a), r = m.filter(function (x) { return !bulkBlock(x); }).length; if (r < 2) return '';
-    return '<div class="alert a-info"><div class="t"><b>' + esc(a.customer.name) + ' — ' + m.length + ' merged boards to connect</b><span>' + esc(siteText(a.location)) + ' · ' + m.map(function (x) { return esc(x.appNo); }).join(', ') + '</span></div><button class="btn sm pri" ' + oc('bulkConnectModal', a.id) + '>Connect all together</button></div>';
+    return '<div class="alert a-info"><div class="t"><b>' + esc(a.customer.name) + ' — ' + m.length + ' merged boards to connect</b><span>' + esc(siteText(a.location)) + ' · ' + m.map(function (x) { return esc(x.appNo); }).join(', ') + '</span></div>' + (m.every(awaitingSign) ? '<button class="btn sm ok" ' + oc('handoverModal', a.id) + '>✍ Sign handover</button>' : '<button class="btn sm pri" ' + oc('bulkConnectModal', a.id) + '>Connect all together</button>') + '</div>';
   }).join('');
 }
 function bulkConnectModal(id) {
   var a = getApp(id), mem = bulkMembers(a); if (mem.length < 2) return toast('No other merged board is waiting for connection', true);
   var t = today(), w = a.workOrder || {}, nx = mergeMembers(a).filter(function (x) { return x.status === 'Submitted' || x.status === 'Work Order'; });
   C = { appId: id, ids: mem.map(function (x) { return x.id; }), date: t, technician: w.technician || officer(), remarks: '', on: {}, b: {} };
-  mem.forEach(function (x) { C.on[x.id] = !bulkBlock(x); C.b[x.id] = { board: '', len: '', cable: '', amps: (x.kvaCharge && x.kvaCharge.amps) || '', disc: x.reqDiscDate }; });
+  mem.forEach(function (x) { C.on[x.id] = !bulkBlock(x); var f = (x.connDraft && x.connDraft.form) || {}; C.b[x.id] = { board: f.boardId || '', len: f.cableLength != null ? f.cableLength : '', cable: f.cableId || '', amps: f.amps || (x.kvaCharge && x.kvaCharge.amps) || '', disc: f.discDate || x.reqDiscDate }; });
   var kva = mem.some(function (x) { return x.kvaCharge; }), inp = function (x, k, e, l) { return '<input data-k="b.' + x.id + '.' + k + '" aria-label="' + l + ' ' + esc(x.appNo) + '" ' + e + '>'; };
   openModal('Connect merged boards together', '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(a.customer.name) + '</dd><dt>Site</dt><dd>' + esc(siteText(a.location)) + (a.location.landmark ? ' — ' + esc(a.location.landmark) : '') + '</dd><dt>Contact</dt><dd>' + esc(a.contact.name) + ' · ' + esc(a.contact.phone) + '</dd>' + (w.instructions ? '<dt>Instructions</dt><dd>' + esc(w.instructions) + '</dd>' : '') + '</dl></div>' +
     (nx.length ? '<div class="pill-note" style="margin:0 0 12px">' + nx.map(function (x) { return esc(x.appNo); }).join(', ') + ' in this merge ' + (nx.length > 1 ? 'are' : 'is') + ' not sent to the connection team yet.</div>' : '') +
@@ -2137,13 +2191,13 @@ function bulkConnectModal(id) {
       var bl = bulkBlock(x); return '<tr><td><input type="checkbox" style="width:auto" aria-label="Connect ' + esc(x.appNo) + '" data-k="on.' + x.id + '"' + (bl ? ' disabled' : '') + '></td><td style="white-space:nowrap"><b>' + esc(x.appNo) + '</b><div class="hint">' + x.location.phase + ' phase</div></td>' + (bl ? '<td colspan="' + (kva ? 5 : 4) + '"><span class="hint" style="color:var(--warn)">' + esc(bl) + '</span></td></tr>' :
         '<td><select data-k="b.' + x.id + '.board" aria-label="Temp board ' + esc(x.appNo) + '" style="min-width:170px"></select><div class="hint" id="bk-r-' + x.id + '"></div></td><td>' + inp(x, 'len', 'type="number" min="0" step="any" style="min-width:80px"', 'Cable length') + '<div class="hint" id="bk-l-' + x.id + '"></div></td><td><select data-k="b.' + x.id + '.cable" aria-label="Cable size ' + esc(x.appNo) + '" style="min-width:120px"><option value="">—</option>' + S.settings.cables.filter(function (c) { return c.phase === 'Any' || c.phase === x.location.phase; }).map(function (c) { return '<option value="' + c.id + '">' + esc(c.size) + ' · ' + money(c.rate) + '/m/day</option>'; }).join('') + '</select></td>' + (kva ? '<td>' + (x.kvaCharge ? inp(x, 'amps', 'type="number" min="0" step="any" style="min-width:70px"', 'Amps') : '—') + '</td>' : '') + '<td>' + inp(x, 'disc', 'type="date" style="min-width:140px"', 'Disconnect on') + '</td></tr>');
     }).join('') + '</tbody></table></div><div class="hint mt">Start readings are carried forward from each board. Additional boxes are added with the single <b>Connect</b> form; additional services can be added after connecting.</div><div id="bk-sum"></div><div class="err mt" id="bk-err"></div>',
-    { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="bk-save" onclick="saveBulkConnect()">Connect boards</button>' });
+    { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="bk-save" onclick="saveBulkConnect()">Continue to handover</button>' });
   bulkBoards(); bindInputs(topModal(), C, bulkCalc); bulkCalc('init');
 }
 function bulkOn() { return C.ids.filter(function (i) { return C.on[i]; }).map(getApp).filter(Boolean); }
 /* a board picked on one row is not offered on the others */
 function bulkBoards() {
-  var av = availableBoards().sort(function (x, y) { return x.name.localeCompare(y.name, undefined, { numeric: true }); });
+  var av = availableBoards(C.ids).sort(function (x, y) { return x.name.localeCompare(y.name, undefined, { numeric: true }); });
   C.ids.forEach(function (i) {
     var el = M('[data-k="b.' + i + '.board"]'), x = getApp(i); if (!el) return;
     var used = C.ids.filter(function (j) { return j !== i && C.on[j]; }).map(function (j) { return C.b[j].board; });
@@ -2154,7 +2208,7 @@ function bulkBoards() {
 function bulkFill() {
   bulkOn().forEach(function (x) {
     if (C.b[x.id].board) return; var used = C.ids.filter(function (j) { return C.on[j]; }).map(function (j) { return C.b[j].board; });
-    var b = availableBoards().sort(function (p, q) { return p.name.localeCompare(q.name, undefined, { numeric: true }); }).find(function (b) { return b.phase === x.location.phase && used.indexOf(b.id) < 0; }); if (b) C.b[x.id].board = b.id;
+    var b = availableBoards(C.ids).sort(function (p, q) { return p.name.localeCompare(q.name, undefined, { numeric: true }); }).find(function (b) { return b.phase === x.location.phase && used.indexOf(b.id) < 0; }); if (b) C.b[x.id].board = b.id;
   });
   bulkBoards(); bulkCalc();
 }
@@ -2169,31 +2223,20 @@ function bulkCalc(k) {
     ['board', 'len', 'amps', 'disc'].forEach(function (f) { var e = M('[data-k="b.' + i + '.' + f + '"]'); if (e) e.disabled = !C.on[i]; }); cs.disabled = !C.on[i] || !(ex > 0);
     el.textContent = !b ? '' : hasMeter(b) ? 'Start reading ' + b.reading : 'No reading needed'; M('#bk-l-' + i).innerHTML = ex > 0 ? '<b style="color:var(--warn)">' + ex + ' m excess</b>' : 'Free: ' + freeLen(x.location.phase) + ' m';
   });
-  var l = bulkOn(), ex = sum(l, function (x) { return expressCalc(submittedOf(x), C.date).amount; }), btn = M('#bk-save'); btn.textContent = l.length ? 'Connect ' + l.length + ' board' + (l.length > 1 ? 's' : '') : 'Connect boards'; btn.disabled = !l.length;
+  var l = bulkOn(), ex = sum(l, function (x) { return expressCalc(submittedOf(x), C.date).amount; }), btn = M('#bk-save'); btn.textContent = 'Continue to handover' + (l.length ? ' — ' + l.length + ' board' + (l.length > 1 ? 's' : '') : ''); btn.disabled = !l.length;
   M('#bk-sum').innerHTML = ex > 0 && C.date ? '<div class="pill-note info">Express charge for this connection date: ' + money(ex) + ' in total, charged on the bill.</div>' : '';
-}
-function bulkBuild(x0, bd, o) {
-  var a = clone(x0), r = o.b[a.id], b = clone(bd), rt = rates(b), free = freeLen(b.phase), len = +r.len, ex = r2(Math.max(0, len - free)), cab = ex > 0 ? S.settings.cables.find(function (c) { return c.id === r.cable; }) : null;
-  var kva = a.kvaCharge ? kvaCalc(b.phase, r.amps, S.settings.kvaRate) : null, days = diffDays(o.date, r.disc), start = hasMeter(b) ? +b.reading || 0 : 0;
-  a.connection = { boardId: b.id, boardName: b.name, meterNo: b.meterNo, phase: b.phase, date: o.date, reading: start, cableLength: len, freeLength: free, excessLength: ex, cableId: cab ? cab.id : '', cableSize: cab ? cab.size : '', cableRate: cab ? +cab.rate : 0, connCharge: rt.connCharge, discCharge: rt.discCharge, dailyRent: rt.dailyRent, technician: o.technician, remarks: o.remarks, plannedDays: days, kva: kva, boxes: [], at: Date.now() };
-  a.connection.estimate = r2(rt.connCharge + rt.discCharge + days * (rt.dailyRent + (cab ? ex * cab.rate : 0) + (kva ? kva.daily : 0)));
-  if (kva) a.kvaCharge.amps = +r.amps;
-  var e = expressCalc(submittedOf(a), o.date), paid = a.express ? +a.express.paid || 0 : 0, held = a.deposit.status === 'Held';
-  if (e.amount > paid) { a.connection.expressExtra = { amount: r2(e.amount - paid), reason: e.reason, viaDeposit: held }; logEntry(a, 'Express charge ' + money(a.connection.expressExtra.amount) + (held ? ' to be deducted from the deposit on the final bill — ' : ' added to the first bill — ') + e.reason); }
-  a.lastReading = start; a.billedUpTo = ''; a.disconnection = { scheduledDate: r.disc }; a.status = 'Connected';
-  logEntry(a, 'Connected ' + b.name + ' (' + startTxt(b) + ', cable ' + len + ' m) together with the merged boards — disconnection scheduled ' + fmtDate(r.disc));
-  b.status = 'Connected'; b.currentAppId = a.id; return { a: a, b: b };
 }
 async function saveBulkConnect() {
   var err = M('#bk-err'), l = bulkOn(), o = C, st = S.settings, used = {};
   if (!l.length) return err.textContent = 'Tick at least one board.';
   if (!o.date) return err.textContent = 'Enter connection date.';
+  if (o.date > today()) return err.textContent = 'The connection date cannot be in the future — the customer signs when the boards are connected.';
   o.technician = String(o.technician || '').trim(); if (!o.technician) return err.textContent = 'Enter technician name.';
   for (var i = 0; i < l.length; i++) {
     var x = l[i], r = o.b[x.id], b = getBoard(r.board), tag = x.appNo + ': ', bl = x.status !== 'Pending Connection' ? 'is no longer waiting for connection' : bulkBlock(x), d = diffDays(o.date, r.disc);
     if (bl) return err.textContent = tag + bl;
     if (!b) return err.textContent = tag + 'select a board.';
-    if (b.phase !== x.location.phase || b.status !== 'Available' || boardInUse(b.id)) return err.textContent = tag + b.name + ' is not available.';
+    if (b.phase !== x.location.phase || !availableBoards(o.ids).some(function (y) { return y.id === b.id; })) return err.textContent = tag + b.name + ' is not available.';
     if (used[b.id]) return err.textContent = b.name + ' is selected twice.'; used[b.id] = 1;
     if (r.len === '' || isNaN(r.len) || +r.len < 0) return err.textContent = tag + 'enter the cable length.';
     if (+r.len > freeLen(b.phase) && !r.cable) return err.textContent = tag + 'cable exceeds the free length — select the cable size.';
@@ -2203,27 +2246,10 @@ async function saveBulkConnect() {
   }
   M('#bk-save').disabled = true;
   try {
-    var done;
-    if (MODE === 'firebase') {
-      /* all or nothing: every board must still be available, every application still waiting */
-      await fdb.runTransaction(async function (tx) {
-        var bs = [], as = [], k; done = [];
-        for (k = 0; k < l.length; k++) bs.push(await tx.get(fdb.collection(COLS.boards).doc(o.b[l[k].id].board)));
-        for (k = 0; k < l.length; k++) as.push(await tx.get(fdb.collection(COLS.apps).doc(l[k].id)));
-        for (k = 0; k < l.length; k++) {
-          if (!bs[k].exists || bs[k].data().status !== 'Available') throw new Error((bs[k].exists ? bs[k].data().name : 'A board') + ' was just taken — choose another one. Nothing was connected.');
-          var ad = as[k].exists ? normApp(as[k].data()) : null; if (!ad || ad.status !== 'Pending Connection') throw new Error(l[k].appNo + ' is no longer waiting for connection. Nothing was connected.');
-          var z = bulkBuild(ad, bs[k].data(), o); stamp(z.a); stamp(z.b); done.push(z);
-        }
-        done.forEach(function (z) { tx.set(fdb.collection(COLS.boards).doc(z.b.id), clone(z.b)); tx.set(fdb.collection(COLS.apps).doc(z.a.id), clone(z.a)); });
-      });
-      done.forEach(function (z) { upsertLocal('boards', clone(z.b)); upsertLocal('apps', clone(z.a)); }); LAST_HASH = ''; render();
-    } else {
-      done = l.map(function (x) { return bulkBuild(x, getBoard(o.b[x.id].board), o); }); var items = [];
-      done.forEach(function (z) { items.push(['boards', z.b], ['apps', z.a]); }); await saveMany(items);
-    }
-    var left = bulkMembers(getApp(o.appId)).length; closeModal();
-    toast(done.length + ' boards connected' + (left ? ' — ' + left + ' merged board(s) still to connect, then hand over together' : '')); if (!left) handoverModal(done[0].a.id);
+    await toSign(l.map(function (x) {
+      var r = o.b[x.id]; return { id: x.id, d: { boardId: r.board, date: o.date, len: +r.len, cableId: r.cable, disc: r.disc, technician: o.technician, remarks: o.remarks || '', amps: r.amps, svc: [], boxes: [], boxDep: null },
+        form: { boardId: r.board, date: o.date, cableLength: r.len, cableId: r.cable, discDate: r.disc, technician: o.technician, remarks: o.remarks || '', svc: [], boxQty: { Single: 0, Three: 0 }, amps: r.amps } };
+    }));
   } catch (e) { console.error(e); err.textContent = e.message; var s = M('#bk-save'); if (s) s.disabled = false; }
 }
 /* ----- Disconnect, final bill & deposit settlement ----- */
@@ -2607,7 +2633,7 @@ async function combineRefunds(id) {
 function refundTable(list, accountsView) {
   return list.length ? '<div class="tw"><table><thead><tr><th>Refund no</th><th>Application</th><th>Customer</th><th class="num">Amount</th><th>Pay to</th><th>Status</th><th>Last update</th>' + (accountsView ? '<th></th>' : '') + '</tr></thead><tbody>' + list.map(function (r) {
     var last = r.thread[r.thread.length - 1];
-    var act = !accountsView ? '' : '<td class="right" onclick="event.stopPropagation()">' + (r.status === 'With Accounts' ? '<button class="btn sm pri" ' + oc('viewRefund', r.id) + '>Review</button>' : r.status === 'Approved' ? '<button class="btn sm ok" ' + oc('refundPaidModal', r.id) + '>Pay</button>' : '') + '</td>';
+    var act = !accountsView ? '' : '<td class="right" style="white-space:nowrap" onclick="event.stopPropagation()">' + (['With Accounts', 'Approved'].indexOf(r.status) < 0 ? '' : !canAccounts() ? '<button class="btn sm" ' + oc('viewRefund', r.id) + '>View</button>' : r.status === 'With Accounts' ? '<button class="btn sm" ' + oc('viewRefund', r.id) + '>Review</button> <button class="btn sm ok" ' + oc('quickApprove', r.id) + '>Approve</button>' : '<button class="btn sm ok" ' + oc('refundPaidModal', r.id) + '>Record payment</button>') + '</td>';
     return '<tr class="click" ' + oc('viewRefund', r.id) + '><td><b>' + r.refundNo + '</b>' + (r.combined ? ' <span class="badge b-info">' + refundItems(r).length + ' apps</span>' : '') + (r.status === 'Merged' ? '<div class="hint">→ ' + esc(r.mergedInto) + '</div>' : '') + '</td><td>' + esc(r.appNo) + '</td><td>' + esc(r.customer) + '<div class="hint">' + esc(r.idNo) + '</div></td><td class="num"><b>' + money(r.amount) + '</b></td><td>' + esc(r.method) + '<div class="hint">' + esc(r.bank.bankName || '') + ' ' + esc(r.bank.accountNo || '') + '</div></td><td>' + statusBadge(r.status) + '</td><td><div class="hint">' + fmtDT(last.at) + ' · ' + esc(last.by) + ' (' + esc(last.team) + ')</div><div style="font-size:12.5px">' + esc(last.text).slice(0, 70) + '</div></td>' + act + '</tr>';
   }).join('') + '</tbody></table></div>' : '<div class="card empty">Nothing here</div>';
 }
@@ -2635,15 +2661,15 @@ function viewAccountsTeam() {
   var m = today().slice(0, 7), paidMonth = paid.filter(function (r) { return String(r.paidDate || '').slice(0, 7) === m; });
   var lists = { inbox: inbox, approved: appr, paid: paid, returned: ret };
   var list = lists[UI.accTab].slice().sort(function (x, y) { return y.updatedAt - x.updatedAt; });
-  var tabs = [['inbox', 'Received', inbox.length], ['approved', 'Approved — to pay', appr.length], ['paid', 'Paid', paid.length], ['returned', 'Returned / rejected', ret.length]];
+  var tabs = [['inbox', 'In review', inbox.length], ['approved', 'Approved — to pay', appr.length], ['paid', 'Paid', paid.length], ['returned', 'Returned / rejected', ret.length]];
   return topbar('Accounts Team', 'Deposit refunds received from the front office') +
-    (canAccounts() ? '' : '<div class="pill-note" style="margin-bottom:14px">You are signed in as <b>' + team() + '</b>. Only the Accounts team (or Admin) can approve, return or pay refunds — <a class="lnk" onclick="setOfficer()">change team</a>.</div>') +
-    '<div class="kpis"><div class="kpi ' + (inbox.length ? 'bad' : '') + '"><span>Received — to review</span><b>' + inbox.length + '</b><span>' + money(sum(inbox, function (r) { return r.amount; })) + '</span></div><div class="kpi ' + (appr.length ? 'warn' : '') + '"><span>Approved — to pay</span><b>' + appr.length + '</b><span>' + money(sum(appr, function (r) { return r.amount; })) + '</span></div><div class="kpi ok"><span>Paid this month</span><b style="font-size:20px">' + money(sum(paidMonth, function (r) { return r.amount; })) + '</b><span>' + paidMonth.length + ' refund(s)</span></div><div class="kpi"><span>Deposits held</span><b style="font-size:20px">' + money(sum(S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Held'; }), function (a) { return a.deposit.balance; })) + '</b></div></div>' +
+    (canAccounts() ? '' : '<div class="pill-note" style="margin-bottom:14px">You are signed in as <b>' + team() + '</b>. Only the Accounts team (or Admin) can approve, return or pay refunds — <a class="lnk" ' + oc('setOfficer', 'Accounts') + '>change team</a>. An Admin can also give your team this right in Settings → Team rights.</div>') +
+    '<div class="kpis"><div class="kpi ' + (inbox.length ? 'bad' : '') + '"><span>In review — to approve</span><b>' + inbox.length + '</b><span>' + money(sum(inbox, function (r) { return r.amount; })) + '</span></div><div class="kpi ' + (appr.length ? 'warn' : '') + '"><span>Approved — to pay</span><b>' + appr.length + '</b><span>' + money(sum(appr, function (r) { return r.amount; })) + '</span></div><div class="kpi ok"><span>Paid this month</span><b style="font-size:20px">' + money(sum(paidMonth, function (r) { return r.amount; })) + '</b><span>' + paidMonth.length + ' refund(s)</span></div><div class="kpi"><span>Deposits held</span><b style="font-size:20px">' + money(sum(S.apps.filter(function (a) { return a.deposit && a.deposit.status === 'Held'; }), function (a) { return a.deposit.balance; })) + '</b></div></div>' +
     '<div class="tabs">' + tabs.map(function (x) { return '<a class="' + (UI.accTab === x[0] ? 'on' : '') + '" onclick="UI.accTab=\'' + x[0] + '\';render(true)">' + x[1] + '<span class="cnt">' + x[2] + '</span></a>'; }).join('') + '</div>' + refundTable(list, true);
 }
 function viewRefund(id) {
   var r = find('refunds', id); C = clone(r); C._msg = '';
-  var inAcc = ROUTE === 'accounts', fo = !inAcc && (!canAccounts() || team() === 'Admin'), acc = canApproveRefund();
+  var inAcc = ROUTE === 'accounts', fo = !inAcc, acc = canApproveRefund();
   var editable = fo && (r.status === 'Draft' || r.status === 'Returned');
   var thread = r.thread.map(function (m) { return '<div class="msg ' + (m.team === 'Accounts' ? 'acc' : '') + '"><div class="hint"><b>' + esc(m.by) + '</b> · ' + esc(m.team) + ' · ' + fmtDT(m.at) + '</div>' + esc(m.text) + '</div>'; }).join('');
   var its = refundItems(r), others = (r.status === 'Draft' || r.status === 'Returned') ? combinableRefunds(r) : [];
@@ -2653,7 +2679,7 @@ function viewRefund(id) {
     }).join('') + (its.length > 1 ? '<tr><td colspan="5"><b>Total refund</b></td><td class="num"><b>' + money(r.amount) + '</b></td></tr>' : '') + '</tbody></table></div></div>';
   var combH = others.length ? '<div class="pill-note info flex between" style="margin-bottom:12px"><span>' + esc(r.customer) + ' has ' + others.length + ' other refund(s) ready (' + others.map(function (x) { return x.refundNo + ' ' + money(x.amount); }).join(', ') + '). Refund them all together in one payment?</span><button class="btn sm pri" ' + oc('combineRefunds', r.id) + '>Combine all</button></div>' : '';
   var a = getApp(r.appId);
-  var body = '<div class="flex between" style="margin-bottom:10px"><div><b style="font-size:16px">' + r.refundNo + '</b> ' + statusBadge(r.status) + '</div><b style="font-size:18px">' + money(r.amount) + '</b></div>' +
+  var body = refundSteps(r) + '<div class="flex between" style="margin-bottom:10px"><div><b style="font-size:16px">' + r.refundNo + '</b> ' + statusBadge(r.status) + '</div><b style="font-size:18px">' + money(r.amount) + '</b></div>' +
     combH + (r.status === 'Merged' ? '<div class="pill-note" style="margin-bottom:12px">Merged into ' + link(r.mergedInto, 'viewRefund', r.mergedIntoId) + ' — handled there.</div>' : '') +
     '<div class="grid g2"><div class="sec"><h3>Refund details</h3><dl class="kv"><dt>Customer</dt><dd>' + esc(r.customer) + ' · ' + esc(r.idNo) + '</dd><dt>Phone</dt><dd>' + esc(r.phone) + '</dd><dt>Applications</dt><dd>' + refundItems(r).length + (r.combined ? ' <span class="badge b-info">Combined</span>' : '') + '</dd><dt>Reason</dt><dd>' + esc(r.reason) + '</dd>' + (r.approvedBy ? '<dt>Approved by</dt><dd>' + esc(r.approvedBy) + '</dd>' : '') + (r.paidRef ? '<dt>Paid</dt><dd>' + fmtDate(r.paidDate) + ' · ' + esc(r.paidMethod || r.method) + ' · ref ' + esc(r.paidRef) + (r.paidFrom ? ' · from ' + esc(r.paidFrom) : '') + '</dd>' : '') + '</dl></div>' +
     '<div class="sec"><h3>Payment to customer</h3>' + (r.bankFromDeposit ? '<div class="pill-note info" style="margin:0 0 10px">Refund details were provided by the customer when the deposit was collected' + (r.depositReceipt ? ' (receipt ' + esc(r.depositReceipt) + ')' : '') + '. Check before sending.</div>' : '') + '<div class="grid">' + fld('Refund method', 'method', { options: ['Bank transfer', 'Cheque', 'Cash'], ro: !editable }) + fld('Bank name', 'bank.bankName', { ro: !editable, ph: 'BML / MIB / SBI…' }) + fld('Account name', 'bank.accountName', { ro: !editable }) + fld('Account number', 'bank.accountNo', { ro: !editable }) + '</div></div></div>' +
@@ -2663,7 +2689,8 @@ function viewRefund(id) {
   if (editable) acts.push('<button class="btn" ' + oc('refundSaveDraft', r.id) + '>Save</button><button class="btn pri" ' + oc('refundAction', r.id, 'send') + '>Send to Accounts</button>');
   if (acc && r.status === 'With Accounts') acts.push('<button class="btn bad" ' + oc('refundAction', r.id, 'return') + '>Return to front office</button><button class="btn bad" ' + oc('refundAction', r.id, 'reject') + '>Reject</button><button class="btn pri" ' + oc('refundAction', r.id, 'approve') + '>Approve</button>');
   if (acc && r.status === 'Approved') acts.push('<button class="btn ok" ' + oc('refundPaidModal', r.id) + '>Record refund payment</button>');
-  if (!acc && (r.status === 'With Accounts' || r.status === 'Approved')) acts.push('<span class="hint" style="margin-right:auto;order:-1">' + (canAccounts() ? 'Approve, return and pay refunds in the Accounts Team module' : 'Being processed by the Accounts team') + '</span>');
+  if (!acc && (r.status === 'With Accounts' || r.status === 'Approved')) acts.push((canAccounts() ? '' : '<span class="hint" style="margin-right:auto;order:-1">' + (r.status === 'Approved' ? 'Payment is recorded' : 'Approval is done') + ' by the Accounts team. You are signed in as ' + esc(team()) + '.</span>') + '<button class="btn pri" ' + oc('openInAccounts', r.id) + '>' + (canAccounts() ? 'Open in Accounts Team to ' + (r.status === 'Approved' ? 'pay' : 'approve') : 'Continue as Accounts') + '</button>');
+  if (!inAcc && canResendRefund(r)) acts.push('<button class="btn pri" ' + oc('reopenRefund', r.id) + '>Correct &amp; send again</button>');
   openModal('Refund ' + r.refundNo, body, { wide: true, foot: acts.join('') });
   bindInputs(topModal(), C);
 }
@@ -2672,7 +2699,8 @@ async function refundMsg(id) { if (!String(C._msg || '').trim()) return; var r =
 function applyRefundEdits(r) { if (r.status === 'Draft' || r.status === 'Returned') { r.method = C.method; r.bank = C.bank; } }
 async function refundSaveDraft(id) { var r = clone(find('refunds', id)); applyRefundEdits(r); await saveDoc('refunds', r); toast('Saved'); viewRefund(id); }
 async function refundAction(id, act) {
-  var r = clone(find('refunds', id)), err = M('#rf-err'), msg = String(C._msg || '').trim();
+  var r = clone(find('refunds', id)), err = M('#rf-err') || {}, msg = String(C._msg || '').trim();
+  if (act !== 'send' && r.status !== 'With Accounts') return toast('Refund ' + r.refundNo + ' is already ' + r.status.toLowerCase(), true);
   if (act === 'send') {
     if (r.status === 'Draft' || r.status === 'Returned') { r.method = C.method; r.bank = C.bank; }
     if (r.method !== 'Cash' && (!String(r.bank.bankName).trim() || !String(r.bank.accountName).trim() || !String(r.bank.accountNo).trim())) return err.textContent = 'Enter bank name, account name and account number.';
@@ -2683,12 +2711,13 @@ async function refundAction(id, act) {
       if (!msg) return err.textContent = 'Write the reason in the message box first.';
       r.status = act === 'return' ? 'Returned' : 'Rejected'; pushMsg(r, (act === 'return' ? 'Returned to front office: ' : 'Rejected: ') + msg);
     } else if (act === 'approve') { r.status = 'Approved'; r.approvedBy = officer(); r.approvedAt = Date.now(); pushMsg(r, 'Approved for payment' + (msg ? ' — ' + msg : '')); }
+    UI.accTab = act === 'approve' ? 'approved' : 'returned';   // follow the refund to its next tab
   }
   await saveDoc('refunds', r); toast('Refund ' + r.refundNo + ' — ' + r.status); viewRefund(id);
 }
 function refundPaidModal(id) {
   if (!canApproveRefund()) return toast('Refund payments are recorded in the Accounts Team module by the Accounts team', true);
-  var r = find('refunds', id);
+  var r = find('refunds', id); if (r.status !== 'Approved') return toast('Approve the refund first', true);
   C = { refundId: id, paidDate: today(), paidMethod: r.method, paidRef: '', paidFrom: '' };
   openModal('Record refund payment — ' + r.refundNo, '<div class="sec"><dl class="kv"><dt>Customer</dt><dd>' + esc(r.customer) + '</dd><dt>Amount</dt><dd><b>' + money(r.amount) + '</b></dd><dt>Pay to</dt><dd>' + esc(r.bank.bankName) + ' · ' + esc(r.bank.accountName) + ' · ' + esc(r.bank.accountNo) + '</dd></dl></div><div class="grid g2">' +
     fld('Payment date', 'paidDate', { type: 'date', max: today(), req: 1 }) + fld('Method', 'paidMethod', { options: ['Bank transfer', 'Cheque', 'Cash'] }) + fld('Transfer ref / cheque no / voucher no', 'paidRef', { req: 1 }) + fld('Paid from (company account)', 'paidFrom', { ph: 'optional' }) + '</div><div class="err mt" id="rf-err"></div>',
@@ -2698,7 +2727,7 @@ function refundPaidModal(id) {
 async function refundMarkPaid() {
   if (!String(C.paidRef).trim()) return M('#rf-err').textContent = 'Enter the payment reference.';
   if (!C.paidDate || C.paidDate > today()) return M('#rf-err').textContent = 'Invalid payment date.';
-  var r = clone(find('refunds', C.refundId)), items = [];
+  var r = clone(find('refunds', C.refundId)), items = []; if (r.status !== 'Approved') return M('#rf-err').textContent = 'This refund is already ' + r.status.toLowerCase() + '.';
   r.status = 'Paid'; r.paidRef = C.paidRef; r.paidDate = C.paidDate; r.paidMethod = C.paidMethod; r.paidFrom = C.paidFrom; r.paidBy = officer();
   pushMsg(r, 'Refund paid — ' + C.paidMethod + ', ref ' + C.paidRef + ' on ' + fmtDate(C.paidDate));
   refundItems(r).forEach(function (it) {
@@ -2710,7 +2739,7 @@ async function refundMarkPaid() {
     maybeClose(a); items.push(['apps', a]);
   });
   items.unshift(['refunds', r]);
-  await saveMany(items); toast('Refund ' + r.refundNo + ' paid'); viewRefund(r.id);
+  UI.accTab = 'paid'; await saveMany(items); toast('Refund ' + r.refundNo + ' paid'); viewRefund(r.id);
 }
 function mailRefund(id) {
   var r = find('refunds', id);
@@ -3116,7 +3145,7 @@ async function sendNotice() {
 /* ---------- METER CHANGEOVER (board setup) ---------- */
 function boardApp(id) { return S.apps.find(function (x) { return x.status === 'Connected' && x.connection && x.connection.boardId === id; }); }
 function changeoverModal(id) {
-  var b = getBoard(id); if (!b) return; if (!hasMeter(b)) return toast('This board has no meter', true); var a = boardApp(id);
+  var b = getBoard(id); if (!b) return; if (draftHolder(id)) return toast('This board is kept for ' + draftHolder(id).appNo + ' — waiting for a signature', true); if (!hasMeter(b)) return toast('This board has no meter', true); var a = boardApp(id);
   C = { boardId: id, date: today(), reason: 'Faulty meter', technician: officer() || '', remarks: '', oldReading: '', newMeterNo: '', newReading: 0 };
   var lastR = a ? a.lastReading : b.reading;
   var body = (a ? '<div class="pill-note info" style="margin-bottom:12px">This board is in use by <b>' + esc(a.appNo) + '</b> · ' + esc(a.customer.name) + '. The old meter is closed with an <b>interim bill</b> up to the changeover date and final reading; the new meter then continues from its start reading.</div>' : '') +
@@ -3169,7 +3198,7 @@ function viewBoards() {
   var h = topbar('Temp Boards', mainBoards().length + ' boards · ' + availableBoards().length + ' available', '<button class="btn pri" onclick="boardModal()">＋ Configure board</button>');
   h += list.length ? '<div class="tw"><table><thead><tr><th>Board</th><th>Meter no</th><th>Phase</th><th>Configured</th><th class="num">Current reading</th><th class="num">Daily rent</th><th class="num">Connection</th><th class="num">Disconnection</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (b) {
     var inUse = boardInUse(b.id), a = b.currentAppId ? getApp(b.currentAppId) : null;
-    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + (b.kind === 'box' ? '<span class="badge b-info">Box · no meter</span>' : esc(b.meterNo)) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + (hasMeter(b) ? b.reading : '—') + '</td><td class="num">' + bcell(b, 'dailyRent') + '' + '</td><td class="num">' + bcell(b, 'connCharge') + '</td><td class="num">' + bcell(b, 'discCharge') + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
+    return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + (b.kind === 'box' ? '<span class="badge b-info">Box · no meter</span>' : esc(b.meterNo)) + (b.changeovers && b.changeovers.length ? '<div class="hint">changed ×' + b.changeovers.length + ' · last ' + fmtDate(b.changeovers[b.changeovers.length - 1].date) + '</div>' : '') + '</td><td>' + b.phase + '</td><td>' + fmtDate(b.configuredDate) + '</td><td class="num">' + (hasMeter(b) ? b.reading : '—') + '</td><td class="num">' + bcell(b, 'dailyRent') + '' + '</td><td class="num">' + bcell(b, 'connCharge') + '</td><td class="num">' + bcell(b, 'discCharge') + '</td><td>' + statusBadge(inUse ? 'In use' : b.status) + (draftHolder(b.id) ? '<div class="hint">Kept for ' + esc(draftHolder(b.id).appNo) + ' — to sign</div>' : '') + (a ? '<div class="hint">' + link(a.appNo, 'viewApp', a.id) + '</div>' : '') + '</td><td class="right"><button class="btn sm" ' + oc('boardModal', b.id) + '>' + (inUse ? 'View' : 'Edit') + '</button></td></tr>';
   }).join('') + '</tbody></table></div>' : '<div class="card empty">No boards configured yet.<div class="mt"><button class="btn pri" onclick="boardModal()">Configure first board</button></div></div>';
   return h;
 }
@@ -3197,6 +3226,7 @@ function boardModal(id, draft) {
   bindInputs(topModal(), C, function (k) { if (k === 'phase' || k === 'meterType') boardModal(id, C); });
 }
 async function saveBoard() {
+  var dh = draftHolder(C.id); if (dh) return M('#b-err').textContent = 'This board is kept for ' + dh.appNo + ', which is waiting for a signature. Complete or discard that connection first.';
   var b = C, e = [], cur = getBoard(b.id);
   if (!getBoard(b.id)) b.name = nextBoardName();
   var isBox = b.kind === 'box'; if (!isBox && b.meterType === 'No') { b.meterNo = 'No meter'; b.reading = 0; } delete b.meterType;
@@ -3217,7 +3247,7 @@ async function saveBoard() {
   }
   await saveDoc('boards', b); closeModal(); toast('Board saved');
 }
-async function deleteBoard(id) { if (boardHasHistory(id) || boardInUse(id)) return toast('Board has history and cannot be deleted', true); if (!confirm('Delete this board?')) return; await deleteDocById('boards', id); closeModal(); toast('Board deleted'); }
+async function deleteBoard(id) { if (draftHolder(id)) return toast('This board is kept for ' + draftHolder(id).appNo + ' — waiting for a signature', true); if (boardHasHistory(id) || boardInUse(id)) return toast('Board has history and cannot be deleted', true); if (!confirm('Delete this board?')) return; await deleteDocById('boards', id); closeModal(); toast('Board deleted'); }
 
 /* ---------- SETTINGS ---------- */
 function expressCard(st) {
@@ -3416,8 +3446,8 @@ function openModal(title, html, opts) {
 function closeModal() { if (LAYERS.length) { LAYERS.pop().remove(); return; } $('#modal').classList.remove('show'); $('#modal').innerHTML = ''; }
 $('#modal').addEventListener('mousedown', function (e) { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (LAYERS.length || $('#modal').classList.contains('show'))) closeModal(); });
-function setOfficer() {
-  var o = OFF(); C = { name: o.name || '', team: o.team || 'Front Office', pin: '' };
+function setOfficer(want, then) {
+  var o = OFF(); C = { name: o.name || '', team: TEAMS.indexOf(want) >= 0 ? want : o.team || 'Front Office', pin: '', then: typeof then === 'function' ? then : null };
   openModal('Who is using this portal?', '<div class="grid g2">' + fld('Your name', 'name', { req: 1 }) + fld('Team', 'team', { options: TEAMS }) + (S.settings && Object.keys(S.settings.teamPins || {}).length ? fld('Team PIN', 'pin', { type: 'password', hint: 'Only needed if your team has a PIN.' }) : '') + '</div><div class="hint mt">Recorded on actions, receipts, bills and refund messages. Your team decides which modules you see.</div>', { foot: '<button class="btn pri" onclick="saveOfficer()">Continue</button>' });
   bindInputs(topModal(), C);
 }
@@ -3425,7 +3455,7 @@ function saveOfficer() {
   if (!String(C.name).trim()) return toast('Enter your name', true);
   var need = S.settings && (S.settings.teamPins || {})[C.team];
   if (need && OFF().team !== C.team && String(C.pin || '').trim() !== need) return toast('Incorrect PIN for ' + C.team, true);
-  try { localStorage.setItem('tbm_officer2', JSON.stringify({ name: C.name.trim(), team: C.team })); } catch (e) { } updateOfficer(); closeModal(); LAST_HASH = ''; render(true); }
+  try { localStorage.setItem('tbm_officer2', JSON.stringify({ name: C.name.trim(), team: C.team })); } catch (e) { } var nx = C.then; updateOfficer(); closeModal(); LAST_HASH = ''; render(true); if (nx) nx(); }
 function updateOfficer() { $('#officer-name').textContent = (officer() || '—') + (officer() ? ' · ' + team() : ''); }
 setInterval(function () { LAST_HASH = ''; if (!$('#modal').classList.contains('show') && document.activeElement.tagName !== 'INPUT') render(); }, 5 * 60000); // refresh day-based alerts
 
