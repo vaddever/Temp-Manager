@@ -150,6 +150,7 @@ details.sec summary{cursor:pointer;font-size:13.5px}details.sec[open] summary{ma
 .sigpad{width:100%;aspect-ratio:3/1;border:1.5px dashed #9fb0c8;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair}
 .ho-terms{white-space:pre-line;font-size:13px;max-height:190px;overflow-y:auto}
 .bulk td{vertical-align:top}.bulk input,.bulk select{padding:7px 9px}
+.pick .cust-row:first-child{margin-top:8px}.cust-row.on{border-color:var(--pri);background:#f6f9ff}
 .ho-ch>div{padding:4px 10px 10px}
 .ho-board{border-left:3px solid var(--acc)}
 </style>
@@ -214,6 +215,7 @@ function defaultSettings() {
     noticeMinDays: 30, noticeDays: 3, extensionDays: 1,
     noticeSignature: 'Temporary Supply Section',
     noticeSubject: 'Reminder: temporary meter board disconnection on {discDate} – {appNo}',
+    noticeShort: 'Dear {customer}, temporary board {board} ({appNo}) will be disconnected on {discDate}. To extend, reply by {replyByDate}. {signature}',
     noticeBody: 'Dear {customer},\n\nThis is a reminder that your temporary meter board rental is coming to an end.\n\nApplication no: {appNo}\nBoard / meter: {board} / {meterNo}\nLocation: {site}\nConnected on: {connDate}\nScheduled disconnection: {discDateLong}\n\nThe board will be disconnected on {discDate}. Please settle any outstanding bills and make sure our technician can access the board on that day. A final meter reading will be taken, and your final bill and deposit settlement will follow.\n\nIf you would like an extension, please reply to this email no later than {replyBy} ({extPeriod} before the disconnection date), telling us the date you need it until. Extensions are subject to approval and cannot go beyond {maxDate} (maximum rental period of {maxDays} days). If we do not hear from you by then, the disconnection will go ahead as scheduled.\n\nThank you,\n{signature}',
     /* Electricity tariff — telescopic bands per 30 days (STELCO style). upto = top of band in units; blank = no limit */
     tariffProrate: true, fuelAdj: 0, gstPct: 0,
@@ -270,6 +272,7 @@ function meterLbl(x) { return hasMeter(x) ? 'Meter ' + esc(x.meterNo) : 'No mete
 function depReqText(a) {
   if (a.deposit && a.deposit.required) return 'Yes';
   var w = a.depositWaiver || { permAccountNo: (a.customer || {}).permAccountNo || '' }, parts = [];
+  if (w.type === 'gov' || w.type === 'csr') parts.push(voidLabel(w.type) + (w.reference ? ' (ref. ' + w.reference + ')' : ''));
   if (w.permAccountNo) parts.push('permanent electricity account ' + w.permAccountNo);
   if (w.special) parts.push('special request to void the deposit — requested by ' + (w.requestedBy || '—'));
   return 'No' + (parts.length ? ' — ' + parts.join('; ') : '');
@@ -823,7 +826,7 @@ function newApplication() {
     location: { atoll: '', island: '', islandOther: '', address: '', landmark: '', phase: 'Single' },
     contact: { name: '', phone: '', email: '' },
     docs: [], removedDocs: [], reqConnDate: '', reqDiscDate: '', remarks: '',
-    deposit: { required: true, amount: depositFor('Single') }, depReq: 'Yes', voidReq: false, voidBy: '', depositWaiver: null, surveyReq: 'No', kvaChg: 'No',
+    deposit: { required: true, amount: depositFor('Single') }, depReq: 'Yes', voidType: '', voidBy: '', voidRef: '', locMode: 'search', _pq: '', depositWaiver: null, surveyReq: 'No', kvaChg: 'No',
     extra: { Single: 0, Three: 0 }, mergeExtra: true   /* additional forms with the same information, one per extra board */
   };
   WSTEP = 0; openWizard();
@@ -834,7 +837,8 @@ function syncDeposit() {
   if (!depositEditable()) return;
   W.deposit.required = W.depReq === 'Yes';
   W.deposit.amount = W.deposit.required ? depositFor(W.location.phase) : 0;
-  W.depositWaiver = W.depReq === 'No' ? { permAccountNo: String(W.customer.permAccountNo || '').trim(), special: !!W.voidReq, requestedBy: W.voidReq ? String(W.voidBy || '').trim() : '' } : null;
+  var vt = W.voidType, pa = String(W.customer.permAccountNo || '').trim();
+  W.depositWaiver = W.depReq === 'No' ? { type: vt, permAccountNo: vt === 'perm' || (vt === 'special' && (W._oldWaiver || {}).permAccountNo) ? pa : '', special: vt === 'special', requestedBy: vt === 'special' ? String(W.voidBy || '').trim() : '', reference: vt === 'gov' || vt === 'csr' ? String(W.voidRef || '').trim() : '' } : null;
 }
 function wzDepReq(v) { W.depReq = v; syncDeposit(); renderWz(); }
 function editApplication(id, step) {
@@ -842,7 +846,7 @@ function editApplication(id, step) {
   if (ROUTE === 'applications' ? a.status !== 'Submitted' : ROUTE !== 'workorder' || FWD_ST.indexOf(a.status) < 0) return toast(a.status === 'Submitted' ? 'Edit this in Applications — it is not forwarded yet' : 'After forwarding, the form is changed in Work Order', true);
   W = clone(a); W.isNew = false; W.removedDocs = []; W._cq = ''; W.surveyReq = a.requiresSurvey ? 'Yes' : 'No'; W.kvaChg = a.kvaCharge ? 'Yes' : 'No';
   W.depReq = a.deposit && a.deposit.required ? 'Yes' : 'No';
-  var wv = a.depositWaiver || null; W.voidReq = !!(wv && wv.special); W.voidBy = wv ? wv.requestedBy || '' : ''; if (wv && wv.permAccountNo && !W.customer.permAccountNo) W.customer.permAccountNo = wv.permAccountNo;
+  var wv = a.depositWaiver || null; W._oldWaiver = wv; W.voidType = W.depReq === 'Yes' ? '' : wv && wv.type ? wv.type : wv && wv.special ? 'special' : 'perm'; W.voidBy = wv ? wv.requestedBy || '' : ''; W.voidRef = wv ? wv.reference || '' : ''; W.locMode = 'picked'; if (wv && wv.permAccountNo && !W.customer.permAccountNo) W.customer.permAccountNo = wv.permAccountNo;
   if (!W.tariffId) W.tariffId = activeTariffs()[0].id;
   if (!W.customerId) { var c = custById(a.customer.idNo); W.customerId = c ? c.id : ''; }
   W.contact.email = W.contact.email || ''; W.location.atoll = W.location.atoll || ''; W.location.islandOther = W.location.islandOther || '';
@@ -852,25 +856,92 @@ function pickCustomer(cid) {
   var c = find('customers', cid); if (!c) return;
   W.customerId = cid; W._cq = '';
   W.customer = { name: c.name, idNo: c.idNo, phone: c.phone || '', email: c.email || '', hasPermanentMeter: c.hasPermanentMeter || 'No', permAccountNo: c.permAccountNo || '' };
-  W.depReq = W.customer.hasPermanentMeter === 'Yes' ? 'No' : 'Yes'; W.voidReq = false; W.voidBy = ''; syncDeposit();
+  W.depReq = W.customer.hasPermanentMeter === 'Yes' ? 'No' : 'Yes'; W.voidType = W.depReq === 'No' ? 'perm' : ''; W.voidBy = ''; W.voidRef = ''; syncDeposit();
   renderWz();
 }
-function clearCustomer() { W.customerId = ''; W.customer = blankCustomer(); W.depReq = 'Yes'; W.voidReq = false; W.voidBy = ''; syncDeposit(); renderWz(); }
+function clearCustomer() { W.customerId = ''; W.customer = blankCustomer(); W.depReq = 'Yes'; W.voidType = ''; W.voidBy = ''; W.voidRef = ''; syncDeposit(); renderWz(); var f = M('#wz-cq'); if (f) f.focus(); }
+/* ----- search-as-you-type lists (customer, premises): arrow keys + Enter work too ----- */
+function pickKeys(ev, sel) {
+  var rows = $$(sel + ' .cust-row', topModal()), i = rows.findIndex(function (r) { return r.classList.contains('on'); });
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (!rows.length) return; if (i >= 0) rows[i].classList.remove('on'); i = ev.key === 'ArrowDown' ? (i + 1) % rows.length : (i <= 0 ? rows.length : i) - 1; rows[i].classList.add('on'); rows[i].scrollIntoView({ block: 'nearest' }); }
+  else if (ev.key === 'Enter' && rows.length) { ev.preventDefault(); (rows[i] || rows[0]).click(); }
+}
+function rankMatch(q, name) { name = String(name || '').toLowerCase(); return name.indexOf(q) === 0 ? 0 : name.indexOf(' ' + q) >= 0 ? 1 : 2; }
+function custStepHtml() {
+  var c = W.customer;
+  if (W.customerId || !W.isNew) return '<div class="sec"><div class="flex between"><h3 style="margin:0">Applicant / Responsible Person</h3><div class="flex"><button class="btn sm" onclick="custForm(true)">Edit details</button>' + (W.isNew ? '<button class="btn sm" onclick="clearCustomer()">Change customer</button>' : '') + '</div></div><dl class="kv mt"><dt>Name</dt><dd><b>' + esc(c.name) + '</b></dd><dt>ID card / Registration no</dt><dd>' + esc(c.idNo) + '</dd><dt>Phone</dt><dd>' + esc(c.phone || '—') + '</dd><dt>Email</dt><dd>' + esc(c.email || '—') + '</dd></dl></div>';
+  return '<div class="field" style="margin-bottom:14px"><label>Applicant / Responsible Person <span class="req">*</span></label><div class="flex" style="flex-wrap:nowrap"><input id="wz-cq" autocomplete="off" placeholder="Type the customer name, ID or phone…" value="' + esc(W._cq || '') + '" oninput="W._cq=this.value;renderCustResults()" onkeydown="pickKeys(event,\'#wz-cres\')" style="flex:1"><button class="btn pri" title="Add new customer" aria-label="Add new customer" onclick="custForm(false)" style="font-size:18px;line-height:1;padding:9px 14px">＋</button></div><div id="wz-cres" class="pick"></div><div class="hint">Select an existing customer, or press ＋ to add a new one.</div></div>';
+}
 function renderCustResults() {
-  var el = M('#wz-cres'); if (!el) return;
-  var q = String(W._cq || '').toLowerCase().trim();
-  var list = (q ? S.customers.filter(function (c) { return [c.name, c.idNo, c.phone].join(' ').toLowerCase().indexOf(q) >= 0; }) : S.customers.slice().sort(function (x, y) { return (y.updatedAt || 0) - (x.updatedAt || 0); })).slice(0, q ? 8 : 5);
-  if (!list.length) { el.innerHTML = q ? '<div class="hint">No match — enter the details below as a new customer.</div>' : ''; return; }
-  el.innerHTML = (q ? '' : '<div class="hint" style="margin-bottom:4px">Recent customers</div>') + list.map(function (c) {
-    var n = S.apps.filter(function (a) { return a.customerId === c.id; }).length, acc = S.accounts.find(function (x) { return x.customerId === c.id; });
-    return '<div class="cust-row" ' + oc('pickCustomer', c.id) + '><div><b>' + esc(c.name) + '</b><div class="hint">ID ' + esc(c.idNo) + ' · ' + esc(c.phone) + '</div></div><div class="hint right">' + n + ' application(s)' + (acc ? '<br>Account ' + esc(acc.accountNo) : '') + '</div></div>';
-  }).join('');
+  var el = M('#wz-cres'); if (!el) return; M('#wz-err').textContent = ''; var q = String(W._cq || '').toLowerCase().trim(), nq = normId(q); if (!q) { el.innerHTML = ''; return; }
+  var list = S.customers.filter(function (c) { return String(c.name).toLowerCase().indexOf(q) >= 0 || normId(c.idNo).indexOf(nq) >= 0 || String(c.phone || '').replace(/\s/g, '').indexOf(nq) >= 0; }).sort(function (x, y) { return rankMatch(q, x.name) - rankMatch(q, y.name) || String(x.name).localeCompare(y.name); }), more = list.length - 8;
+  el.innerHTML = list.slice(0, 8).map(function (c) {
+    var n = S.apps.filter(function (a) { return a.customerId === c.id; }).length;
+    return '<div class="cust-row" ' + oc('pickCustomer', c.id) + '><div><b>' + esc(c.name) + '</b><div class="hint">ID ' + esc(c.idNo) + (c.phone ? ' · ☎ ' + esc(c.phone) : '') + '</div></div><div class="hint right">' + n + ' application' + (n === 1 ? '' : 's') + '</div></div>';
+  }).join('') + (more > 0 ? '<div class="hint">' + more + ' more — keep typing to narrow the list.</div>' : '') +
+    (list.length ? '' : '<div class="cust-row" onclick="custForm(false)"><div><b>＋ Add “' + esc(W._cq.trim()) + '” as a new customer</b><div class="hint">No existing customer matches</div></div></div>');
 }
-function checkDup() {
-  var el = M('#wz-dup'); if (!el) return;
-  var c = !W.customerId && custById(W.customer.idNo);
-  el.innerHTML = c ? '<div class="pill-note bad flex between"><span>ID <b>' + esc(c.idNo) + '</b> is already registered to <b>' + esc(c.name) + '</b>. An ID can only be recorded once — select the existing customer.</span><button class="btn sm pri" ' + oc('pickCustomer', c.id) + '>Use this customer</button></div>' : '';
+/* add a customer to the register, or correct the details of the selected one (the ID never changes) */
+function custForm(edit) {
+  var q = String(W._cq || '').trim(), c = W.customer;
+  C = edit ? { edit: true, name: c.name, idNo: c.idNo, phone: c.phone, email: c.email } : { edit: false, name: /\d/.test(q) ? '' : q, idNo: /\d/.test(q) && !/^\d{7}$/.test(q) ? q : '', phone: /^\d{7}$/.test(q) ? q : '', email: '' };
+  openModal(edit ? 'Edit customer details' : 'Add new customer', '<div class="grid g2">' + fld('Applicant / Responsible Person', 'name', { req: 1, cls: 'span2' }) + fld('ID card / Registration no', 'idNo', { req: 1, ro: edit, ph: 'A123456 / C-0123/2020', hint: edit ? 'The registered ID cannot be changed.' : 'One customer record per ID.' }) + fld('Phone', 'phone', { req: 1, type: 'tel' }) + fld('Email', 'email', { type: 'email', cls: 'span2' }) + '</div><div id="cf-dup"></div><div id="cf-err" class="err mt"></div>',
+    { stack: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="cf-save" onclick="saveCust()">' + (edit ? 'Save details' : 'Add customer') + '</button>' });
+  bindInputs(topModal(), C, function (k) { M('#cf-err').textContent = ''; if (k === 'idNo') custDupShow(); }); if (!edit) custDupShow();
 }
+function custDup(idNo) { return normId(idNo) ? custById(idNo) || find('customers', custDocId(idNo)) : null; }
+function custDupShow() {
+  var d = C.edit ? null : custDup(C.idNo); M('#cf-save').disabled = !!d;
+  M('#cf-dup').innerHTML = d ? '<div class="pill-note bad flex between"><span>ID <b>' + esc(d.idNo) + '</b> is already registered to <b>' + esc(d.name) + '</b>. The same customer cannot be added twice.</span><button class="btn sm pri" ' + oc('useCust', d.id) + '>Use this customer</button></div>' : '';
+}
+function useCust(id) { closeModal(); pickCustomer(id); }
+async function saveCust() {
+  var err = M('#cf-err'), c = C, v = { name: String(c.name || '').trim(), idNo: String(c.idNo || '').trim(), phone: String(c.phone || '').trim(), email: String(c.email || '').trim() };
+  if (!v.name || !v.idNo || !v.phone) return err.textContent = 'Enter the name, ID / registration number and phone.';
+  if (c.edit) { W.customer.name = v.name; W.customer.phone = v.phone; W.customer.email = v.email; closeModal(); renderWz(); return; }   // written to the register when the application is saved
+  if (custDup(v.idNo)) return custDupShow();
+  M('#cf-save').disabled = true; var id = custDocId(v.idNo);
+  try {
+    if (MODE === 'firebase') { var ds = await fdb.collection(COLS.customers).doc(id).get(); if (ds.exists) { upsertLocal('customers', ds.data()); return custDupShow(); } }   // added on another computer a moment ago
+    await saveDoc('customers', { id: id, idNo: v.idNo, name: v.name, phone: v.phone, email: v.email, hasPermanentMeter: 'No', permAccountNo: '', createdBy: officer() });
+    closeModal(); pickCustomer(id); toast(v.name + ' added');
+  } catch (e) { console.error(e); err.textContent = e.message || 'Could not save the customer.'; var b = M('#cf-save'); if (b) b.disabled = false; }
+}
+/* ----- installation premises already used on earlier applications ----- */
+function knownPremises() {
+  var o = {}; S.apps.forEach(function (a) {
+    if (a.status === 'Cancelled' || !String((a.location || {}).address || '').trim()) return; var k = locKey(a.location), r = o[k] || (o[k] = { id: a.id, loc: a.location, n: 0, on: 0, last: 0, who: '' });
+    r.n++; if (a.status === 'Connected') r.on++; if ((a.createdAt || 0) >= r.last) { r.last = a.createdAt || 0; r.id = a.id; r.loc = a.location; r.who = a.customer.name; }
+  }); return Object.keys(o).map(function (k) { return o[k]; });
+}
+function placeStepHtml() {
+  var l = W.location;
+  if (W.locMode === 'picked') return '<div class="sec"><div class="flex between"><h3 style="margin:0">Installation Premises</h3><div class="flex"><button class="btn sm" onclick="placeMode(\'new\')">Edit</button><button class="btn sm" onclick="placeMode(\'search\')">Change premises</button></div></div><dl class="kv mt"><dt>Premises</dt><dd><b>' + esc(l.address) + '</b></dd><dt>Island</dt><dd>' + esc(islandName(l)) + '</dd><dt>Atoll / City</dt><dd>' + esc(l.atoll) + '</dd></dl></div>';
+  if (W.locMode === 'search') return '<div class="field" style="margin-bottom:14px"><label>Installation Premises <span class="req">*</span></label><div class="flex" style="flex-wrap:nowrap"><input id="wz-pq" autocomplete="off" placeholder="Search previously used premises — house, plot, road or island…" value="' + esc(W._pq || '') + '" oninput="W._pq=this.value;renderPlaces()" onkeydown="pickKeys(event,\'#wz-pres\')" style="flex:1"><button class="btn pri" title="Add new premises" aria-label="Add new premises" onclick="placeMode(\'new\')" style="font-size:18px;line-height:1;padding:9px 14px">＋</button></div><div id="wz-pres" class="pick"></div><div class="hint">Select the premises, or press ＋ to add one that is not listed.</div></div>';
+  var isl = islandsOf(l.atoll);
+  return '<div class="sec"><div class="flex between" style="margin-bottom:10px"><h3 style="margin:0">Installation Premises</h3><button class="btn sm" onclick="placeMode(\'search\')">Search existing premises</button></div><div class="grid g2">' + fld('Atoll / City', 'location.atoll', { req: 1, options: [['', '— Select atoll —']].concat(ATOLLS.map(function (a) { return [a.n, a.n]; })) }) +
+    fld('Island', 'location.island', { req: 1, options: [['', l.atoll ? '— Select island —' : 'Select atoll first']].concat(isl.map(function (x) { return [x, x]; })).concat(l.atoll ? [['Other', 'Other (type name)']] : []) }) +
+    (l.island === 'Other' ? fld('Island name', 'location.islandOther', { req: 1 }) + '<div></div>' : '') + fld('Premises', 'location.address', { req: 1, cls: 'span2', ph: 'House / plot / building name, road / lot no' }) + '</div></div>';
+}
+function placeMode(m) {
+  if (m === 'new' && W.locMode === 'search' && String(W._pq || '').trim()) W.location.address = W._pq.trim();
+  if (m === 'search') { W._pq = ''; if (W.locMode === 'picked') ['atoll', 'island', 'islandOther', 'address'].forEach(function (k) { W.location[k] = ''; }); }
+  W.locMode = m; renderWz(); var f = M(m === 'search' ? '#wz-pq' : '[data-k="location.atoll"]'); if (f) f.focus();
+}
+function renderPlaces() {
+  var el = M('#wz-pres'); if (!el) return; M('#wz-err').textContent = ''; var q = String(W._pq || '').toLowerCase().trim(); if (!q) { el.innerHTML = ''; return; }
+  var ws = q.split(/\s+/), l = knownPremises().filter(function (p) { var t = [p.loc.address, islandName(p.loc), p.loc.atoll].join(' ').toLowerCase(); return ws.every(function (w) { return t.indexOf(w) >= 0; }); }).sort(function (x, y) { return rankMatch(q, x.loc.address) - rankMatch(q, y.loc.address) || y.last - x.last; }), more = l.length - 8;
+  el.innerHTML = l.slice(0, 8).map(function (p) { return '<div class="cust-row" ' + oc('pickPlace', p.id) + '><div><b>' + esc(p.loc.address) + '</b><div class="hint">' + esc(islandName(p.loc)) + (p.loc.atoll ? ' · ' + esc(p.loc.atoll) : '') + ' · last used by ' + esc(p.who) + '</div></div><div class="hint right">' + p.n + ' application' + (p.n > 1 ? 's' : '') + (p.on ? '<br><b>' + p.on + ' connected now</b>' : '') + '</div></div>'; }).join('') +
+    (more > 0 ? '<div class="hint">' + more + ' more — keep typing to narrow the list.</div>' : '') + (l.length ? '' : '<div class="cust-row" onclick="placeMode(\'new\')"><div><b>＋ Add “' + esc(W._pq.trim()) + '” as new premises</b><div class="hint">Not used before</div></div></div>');
+}
+function pickPlace(appId) {
+  var s = getApp(appId); if (!s) return; ['atoll', 'island', 'islandOther', 'address'].forEach(function (k) { W.location[k] = s.location[k] || ''; });
+  if (!String(W.location.landmark || '').trim()) W.location.landmark = s.location.landmark || '';
+  W.locMode = 'picked'; W._pq = ''; renderWz();
+}
+/* why no deposit is taken */
+var VOID_TYPES = [['perm', 'Permanent electricity account (same customer name)'], ['gov', 'GOV / SOE / Institutional'], ['csr', 'CSR'], ['special', 'Special request to void the deposit']];
+function voidLabel(t) { var v = VOID_TYPES.find(function (x) { return x[0] === t; }); return v ? v[1] : ''; }
 function openWizard() {
   openModal(W.isNew ? 'New temp board application' : 'Edit application ' + esc(W.appNo), '<div class="steps" id="wz-steps"></div><div id="wz-body"></div><div id="wz-err" class="err" style="margin-top:10px"></div>', { wide: true, foot: '<div id="wz-foot" class="flex" style="width:100%;justify-content:space-between"></div>' });
   renderWz();
@@ -902,19 +973,9 @@ function renderWz() {
   M('#wz-err').textContent = '';
   var b = M('#wz-body'), h = '', locked = !W.isNew && W.status === 'Connected';
   if (WSTEP === 0) {
-    var picker = W.customerId
-      ? '<div class="pill-note info flex between" style="margin:0 0 14px"><span>Registered customer: <b>' + esc(W.customer.name) + '</b> · ID ' + esc(W.customer.idNo) + '</span>' + (W.isNew ? '<button class="btn sm" onclick="clearCustomer()">Change / new customer</button>' : '') + '</div>'
-      : '<div class="sec"><h3>Returning customer?</h3><input id="wz-cq" placeholder="Search registered customers by ID, name or phone…" oninput="W._cq=this.value;renderCustResults()"><div id="wz-cres" class="mt"></div><div class="hint mt">' + S.customers.length + ' registered. New customers are saved when the application is submitted.</div></div>';
-    h = picker + '<div class="grid g2">' + fld('Applicant / Responsible Person', 'customer.name', { req: 1 }) +
-      fld('ID card / Registration no', 'customer.idNo', { req: 1, ro: !!W.customerId, ph: 'A123456 / C-0123/2020', hint: W.customerId ? 'Registered ID — unique, cannot be changed.' : 'Unique — one customer record per ID.' }) +
-      fld('Phone', 'customer.phone', { req: 1, type: 'tel' }) + fld('Email', 'customer.email', { type: 'email' }) + '<div id="wz-dup" class="span2"></div>' +
-      depositChoiceHtml(locked) + '</div>';
+    h = custStepHtml() + '<div class="grid g2">' + depositChoiceHtml(locked) + '</div>';
   } else if (WSTEP === 1) {
-    var isl = islandsOf(W.location.atoll);
-    h = '<div class="grid g2">' + fld('Atoll / City', 'location.atoll', { req: 1, options: [['', '— Select atoll —']].concat(ATOLLS.map(function (a) { return [a.n, a.n]; })) }) +
-      fld('Island', 'location.island', { req: 1, options: [['', W.location.atoll ? '— Select island —' : 'Select atoll first']].concat(isl.map(function (x) { return [x, x]; })).concat(W.location.atoll ? [['Other', 'Other (type name)']] : []) }) +
-      (W.location.island === 'Other' ? fld('Island name', 'location.islandOther', { req: 1 }) + '<div></div>' : '') +
-      fld('Installation Premises', 'location.address', { req: 1, cls: 'span2', ph: 'House / plot / building name, road / lot no' }) +
+    h = placeStepHtml() + '<div class="grid g2">' +
       fld('Required board phase', 'location.phase', { options: [['Single', 'Single phase'], ['Three', 'Three phase']], ro: locked }) + '<div id="wz-boards" class="field"></div>' +
       fld('Allocated tariff category', 'tariffId', { req: 1, options: tariffOptions(W.tariffId), hint: 'Electricity usage is billed on this category’s band rates. Only active categories are listed (Settings → Electricity tariff categories).' }) + '<div id="wz-tariff" class="field span2"></div>' +
       fld('Landmark / notes for technical team', 'location.landmark', { area: 1, cls: 'span2' }) + '</div>' + (W.isNew ? extraFormsHtml() : '');
@@ -928,34 +989,35 @@ function renderWz() {
     var st = S.settings;
     h = (locked ? '<div class="pill-note info" style="margin-bottom:10px">Board is connected — use “Reschedule disconnection” to change the disconnection date.</div>' : '') +
       '<div class="grid g2">' + fld('Requested connection date', 'reqConnDate', { type: 'date', ro: locked, hint: 'Can be left blank at entry and set later in Work Order.' }) +
-      fld('Requested disconnection date', 'reqDiscDate', { type: 'date', ro: locked, hint: 'Maximum ' + st.maxDays + ' days from connection.' }) + '</div><div id="wz-dur" class="mt"></div><div id="wz-exp" class="mt"></div>' +
+      fld('Requested disconnection date', 'reqDiscDate', { type: 'date', ro: locked, hint: 'Maximum ' + st.maxDays + ' days from connection.' }) + '</div><div id="wz-dur" class="mt"></div>' +
       '<div class="grid g2 mt">' + fld('Site survey required before connection?', 'surveyReq', { options: [['No', 'No'], ['Yes', 'Yes — Technical Team surveys the site first']], ro: !!W.survey, hint: W.survey ? 'Survey already started.' : 'If yes, the Technical Team lists required items, Work Order issues a quotation, and the board can be connected once it is accepted.' }) +
       fld('Connect under kVA charge?', 'kvaChg', { options: [['No', 'No'], ['Yes', 'Yes — kVA daily rent applies']], ro: W.status === 'Connected', hint: 'Decided here, at application entry. The rating (Amps) is entered by the Technical Team when connecting.' }) + '</div>' +
       '<div class="sec mt"><h3>Security deposit ' + (W.deposit.required ? '<span class="badge b-warn">Required</span>' : '<span class="badge b-ok">Not required</span>') + '</h3>' +
-      (W.deposit.required ? '<h3>Amount to collect</h3><div id="wz-tot">' + entryTotalsHtml(W) + '</div><div class="hint mt">' + (depositEditable() ? 'Set by the phase deposit rate in Settings — not editable here. Collect it after submitting; the application goes to Work Order once it is paid.' : 'Deposit status: ' + esc(W.deposit.status) + '.') + '</div>'
+      (W.deposit.required ? '<div id="wz-tot">' + entryTotalsHtml(W) + '</div><div class="hint mt">' + (depositEditable() ? 'Set by the phase deposit rate in Settings — not editable here. Collect it after submitting; the application goes to Work Order once it is paid.' : 'Deposit status: ' + esc(W.deposit.status) + '.') + '</div>'
         : '<div class="hint" style="margin-bottom:8px">Require Deposit: <b>' + esc(depReqText(W)) + '</b></div><div id="wz-tot">' + entryTotalsHtml(W) + '</div>') + '</div>' + fld('Remarks', 'remarks', { area: 1 });
   } else { syncDeposit(); h = reviewHtml(W); }
   b.innerHTML = h;
   bindInputs(b, W, onWzChange);
   if (WSTEP === 4) updateDur();
   if (WSTEP === 1) { showTariffPreview(); showPhaseBoards(); }
-  if (WSTEP === 0 && !W.customerId) { renderCustResults(); checkDup(); }
+  if (WSTEP === 0) renderCustResults();
+  if (WSTEP === 1) renderPlaces();
   M('#wz-foot').innerHTML = '<div>' + (WSTEP > 0 ? '<button class="btn" onclick="wzBack()">← Back</button>' : '') + '</div><div class="flex"><button class="btn" onclick="closeModal()">Cancel</button>' +
     (WSTEP < WSTEPS.length - 1 ? '<button class="btn pri" onclick="wzNext()">Next →</button>' : '<button class="btn ok" id="wz-submit" onclick="wzSubmit()">' + (W.isNew ? (extraCount() ? 'Submit ' + (extraCount() + 1) + ' applications' : 'Submit application') : 'Save changes') + '</button>') + '</div>';
 }
 /* boards and deposits of everything entered together (new) or merged together (existing) */
 function entryTotals(a) {
   var rows = [], add = function (ph, amt, n) { if (!n) return; var r = rows.find(function (x) { return x.ph === ph && x.amt === amt; }); if (r) r.n += n; else rows.push({ ph: ph, amt: amt, n: n }); };
-  var own = a.deposit.required && depositEditable() ? +a.deposit.amount || 0 : 0;
-  add(a.location.phase, own, 1);
-  if (a.isNew) ['Single', 'Three'].forEach(function (ph) { add(ph, a.deposit.required ? depositFor(ph) : 0, +a.extra[ph] || 0); });
-  else if (a.merge) mergeMembers(a).forEach(function (x) { if (x.id !== a.id && x.status !== 'Cancelled') add(x.location.phase, depositDue(x), 1); });
-  return { rows: rows, boards: rows.reduce(function (t, r) { return t + r.n; }, 0), total: sum(rows, function (r) { return r.n * r.amt; }) };
+  var due = 0, own = a.deposit.required ? +a.deposit.amount || 0 : 0;
+  add(a.location.phase, own, 1); if (depositEditable()) due += own;
+  if (a.isNew) ['Single', 'Three'].forEach(function (ph) { var n = +a.extra[ph] || 0, d = a.deposit.required ? depositFor(ph) : 0; add(ph, d, n); due += d * n; });
+  else if (a.merge) mergeMembers(a).forEach(function (x) { if (x.id !== a.id && x.status !== 'Cancelled') { add(x.location.phase, x.deposit.required ? +x.deposit.amount || 0 : 0, 1); due += depositDue(x); } });
+  return { rows: rows, boards: rows.reduce(function (t, r) { return t + r.n; }, 0), due: r2(due), total: sum(rows, function (r) { return r.n * r.amt; }) };
 }
 function entryTotalsHtml(a) {
-  var t = entryTotals(a), ex = a.status === 'Connected' ? 0 : wzExpress().amount, n = a.isNew ? t.boards : 1, nb = t.boards + (t.boards > 1 ? ' boards' : ' board');
-  return '<div class="calc">' + t.rows.map(function (r) { return '<div class="row"><span>' + r.n + ' × ' + r.ph + ' phase board <span class="muted">(' + (r.amt ? money(r.amt) + ' each' : 'nothing to collect') + ')</span></span><span>' + money(r.n * r.amt) + '</span></div>'; }).join('') +
-    '<div class="row tot"><span>Total to collect — ' + nb + '</span><span>' + money(t.total) + '</span></div>' + (ex > 0 ? '<div class="hint mt">Express charge ' + money(ex) + (n > 1 ? ' × ' + n + ' boards = <b>' + money(ex * n) + '</b>' : '') + ' is ' + expressHow(a) + ', not collected separately.</div>' : '') + '</div>';
+  var t = entryTotals(a), nb = t.boards + (t.boards > 1 ? ' boards' : ' board');
+  return '<div class="calc">' + t.rows.map(function (r) { return '<div class="row"><span>' + r.n + ' × ' + r.ph + ' phase board <span class="muted">(' + (r.amt ? money(r.amt) + ' each' : 'no deposit') + ')</span></span><span>' + money(r.n * r.amt) + '</span></div>'; }).join('') +
+    '<div class="row tot"><span>Total deposit amount — ' + nb + '</span><span>' + money(t.total) + '</span></div>' + (t.due < t.total ? '<div class="row"><span>Still to collect</span><span>' + money(t.due) + '</span></div>' : '') + '</div>';
 }
 function extraCount() { return (+W.extra.Single || 0) + (+W.extra.Three || 0); }
 function extraFormsHtml() {
@@ -974,10 +1036,10 @@ function depositChoiceHtml(locked) {
   var rad = function (v, l) { return '<label class="flex" style="gap:7px;font-weight:500;font-size:14px;color:var(--ink);cursor:' + (lock ? 'default' : 'pointer') + '"><input type="radio" name="wz-depreq" style="width:auto" value="' + v + '"' + (W.depReq === v ? ' checked' : '') + (lock ? ' disabled' : '') + ' onchange="wzDepReq(this.value)"> ' + l + '</label>'; };
   var h = '<div class="field span2"><label>Require Deposit <span class="req">*</span>' + (lock ? ' <span class="badge" style="font-size:10px">🔒 locked</span>' : '') + '</label><div class="flex" style="gap:26px;padding:4px 0">' + rad('Yes', 'Yes — security deposit to be collected') + rad('No', 'No') + '</div>' +
     (lock && !locked ? '<div class="hint">Deposit is already ' + esc(String(W.deposit.status || '').toLowerCase()) + ' — cannot be changed.</div>' : '') + '</div>';
-  if (W.depReq === 'No') h += '<div class="sec span2" style="margin:0"><div class="hint" style="margin-bottom:10px">Provide the customer’s <b>permanent electricity account number under the same customer name</b>, and / or record a <b>special request to void the deposit</b>.</div><div class="grid g2">' +
-    fld('Permanent electricity account number (same customer name)', 'customer.permAccountNo', { ph: 'e.g. 1234567', ro: lock }) +
-    '<div class="field"><label>Special request</label><label class="flex" style="gap:8px;font-weight:500;font-size:14px;color:var(--ink);padding:9px 0"><input type="checkbox" data-k="voidReq" style="width:auto"' + (lock ? ' disabled' : '') + '> Special request to void the deposit</label></div>' +
-    (W.voidReq ? fld('Requested by (name)', 'voidBy', { req: 1, ro: lock, ph: 'Name of the person who requested the deposit to be voided', cls: 'span2' }) : '') + '</div></div>';
+  if (W.depReq === 'No') h += '<div class="sec span2" style="margin:0"><div class="grid g2">' + fld('Reason for voiding the deposit', 'voidType', { req: 1, ro: lock, options: [['', '— Select reason —']].concat(VOID_TYPES) }) +
+    (W.voidType === 'perm' ? fld('Permanent electricity account number', 'customer.permAccountNo', { req: 1, ro: lock, ph: 'e.g. 1234567' })
+      : W.voidType === 'special' ? fld('Requested by (name)', 'voidBy', { req: 1, ro: lock, ph: 'Who requested the deposit to be voided' })
+      : W.voidType ? fld('Reference / letter no', 'voidRef', { ro: lock, ph: 'Optional' }) : '') + '</div></div>';
   return h;
 }
 function tariffTableHtml(t) {
@@ -1001,9 +1063,8 @@ function docRow(typeId, name, required) {
     '<label class="btn sm">' + (files.length ? 'Add more' : 'Attach') + '<input type="file" accept="image/*,application/pdf" style="display:none" ' + (typeId === 'other' ? 'multiple ' : '') + 'onchange="handleDocUpload(\'' + typeId + '\',this)"></label></div></div>';
 }
 function onWzChange(k) {
-  if (k === 'location.phase' || k === 'customer.permAccountNo' || k === 'voidBy') syncDeposit();
-  if (k === 'voidReq') { syncDeposit(); renderWz(); }
-  if (k === 'customer.idNo') checkDup();
+  if (k === 'location.phase' || k === 'customer.permAccountNo' || k === 'voidBy' || k === 'voidRef') syncDeposit();
+  if (k === 'voidType') { W.voidRef = ''; W.voidBy = ''; syncDeposit(); renderWz(); }
   if (k === 'location.atoll') { W.location.island = ''; W.location.islandOther = ''; renderWz(); }
   if (k === 'location.island') renderWz();
   if (k === 'tariffId') showTariffPreview();
@@ -1011,18 +1072,8 @@ function onWzChange(k) {
   if (k.indexOf('extra.') === 0 || k === 'mergeExtra' || k === 'location.phase') { var es = M('#wz-extra-sum'); if (es) es.innerHTML = extraSumHtml(); }
   if (k === 'reqConnDate' || k === 'reqDiscDate') updateDur();
 }
-function wzExpress() {
-  var sub = W.isNew ? mvNow() : submittedOf(W), ex = expressCalc(sub, W.reqConnDate), paid = W.express ? +W.express.paid || 0 : 0;
-  return { sub: sub, ex: ex, paid: paid, amount: Math.max(ex.amount, paid) };
-}
-function updateExpress() {
-  var el = M('#wz-exp'); if (!el) return;
-  if (W.status === 'Connected') { el.innerHTML = ''; return; }
-  var x = wzExpress(), cls = x.amount > 0 ? '' : 'info';
-  el.innerHTML = '<div class="pill-note ' + cls + '" style="margin:0"><b>Express charge: ' + (x.amount > 0 ? money(x.amount) : 'none') + '</b> — ' + esc(x.ex.reason) + '<div class="hint">' + (W.isNew ? 'Form submission time' : 'Submitted') + ': ' + fmtDate(x.sub.date) + ' ' + x.sub.time + ' Maldives time (' + (isOfficialDay(x.sub.date) ? 'official day' : esc(holidayName(x.sub.date))) + ')' + (W.isNew ? ' — final amount is fixed when you submit' : '') + (x.paid ? ' · already paid ' + money(x.paid) : '') + (x.amount > 0 ? ' · ' + expressHow(W) : '') + '</div></div>';
-}
 function updateDur() {
-  updateExpress(); var tt = M('#wz-tot'); if (tt) tt.innerHTML = entryTotalsHtml(W);
+  var tt = M('#wz-tot'); if (tt) tt.innerHTML = entryTotalsHtml(W);
   var el = M('#wz-dur'); if (!el) return;
   if (W.reqConnDate && W.reqDiscDate) {
     var d = diffDays(W.reqConnDate, W.reqDiscDate), st = S.settings, cls = 'info', msg = 'Duration: <b>' + d + ' days</b>.';
@@ -1035,9 +1086,10 @@ function updateDur() {
 }
 function wzValidate() {
   var e = [], c = W.customer, st = S.settings;
-  if (WSTEP === 0) { if (!W.customerId && custById(c.idNo)) return 'ID ' + c.idNo + ' is already registered to ' + custById(c.idNo).name + ' — select the existing customer.'; if (!c.name.trim()) e.push('Applicant / Responsible Person'); if (!c.idNo.trim()) e.push('ID / Registration no'); if (!c.phone.trim()) e.push('Phone');
-    if (W.depReq === 'No' && depositEditable()) { if (!String(c.permAccountNo || '').trim() && !W.voidReq) return 'Require Deposit is No — enter the permanent electricity account number under the same customer name, or tick “Special request to void the deposit”.'; if (W.voidReq && !String(W.voidBy || '').trim()) e.push('Requested by (special request)'); } }
-  if (WSTEP === 1) { if (W.isNew && !tariffActive(getTariff(W.tariffId))) return 'The selected tariff category is inactive — choose an active one.';
+  if (WSTEP === 0) { if (W.isNew && !W.customerId) return 'Select an existing customer from the list, or press ＋ to add a new one.'; if (!c.name.trim()) e.push('Applicant / Responsible Person'); if (!c.idNo.trim()) e.push('ID / Registration no'); if (!c.phone.trim()) e.push('Phone');
+    if (W.depReq === 'No' && depositEditable()) { if (!W.voidType) e.push('Reason for voiding the deposit'); if (W.voidType === 'perm' && !String(c.permAccountNo || '').trim()) e.push('Permanent electricity account number'); if (W.voidType === 'special' && !String(W.voidBy || '').trim()) e.push('Requested by'); } }
+  if (WSTEP === 1) { if (W.locMode === 'search') return 'Select the installation premises from the list, or press ＋ to add new premises.';
+    if (W.isNew && !tariffActive(getTariff(W.tariffId))) return 'The selected tariff category is inactive — choose an active one.';
     if (W.isNew) { var xs = +W.extra.Single || 0, xt = +W.extra.Three || 0; if (xs < 0 || xt < 0 || xs % 1 || xt % 1) return 'Additional boards must be whole numbers (0 or more).'; if (xs + xt > 20) return 'At most 20 additional boards in one entry.'; } if (!W.location.atoll) e.push('Atoll'); if (!W.location.island) e.push('Island'); if (W.location.island === 'Other' && !String(W.location.islandOther || '').trim()) e.push('Island name'); if (!W.location.address.trim()) e.push('Installation Premises'); if (!W.tariffId) e.push('Tariff category'); }
   if (WSTEP === 2) { if (!W.contact.name.trim()) e.push('Contact name'); if (!W.contact.phone.trim()) e.push('Contact phone'); }
   if (WSTEP === 3 && W.isNew) st.docTypes.forEach(function (dt) { if (dt.required && !W.docs.some(function (d) { return d.type === dt.id; })) e.push(dt.name); });   // existing applications: warning only (see step 4 note)
@@ -1056,8 +1108,8 @@ function reviewHtml(a) {
   return '<div class="grid g2"><div class="sec"><h3>Applicant ' + (a.customerId ? '<span class="badge b-ok">Registered</span>' : '<span class="badge b-info">New customer</span>') + '</h3><dl class="kv"><dt>Applicant / Responsible</dt><dd>' + esc(a.customer.name) + '</dd><dt>ID / Reg</dt><dd>' + esc(a.customer.idNo) + '</dd><dt>Phone</dt><dd>' + esc(a.customer.phone) + '</dd><dt>Email</dt><dd>' + esc(a.customer.email || '—') + '</dd><dt>Require deposit</dt><dd>' + esc(depReqText(a)) + '</dd></dl></div>' +
     '<div class="sec"><h3>Location &amp; tariff</h3><dl class="kv"><dt>Atoll</dt><dd>' + esc(a.location.atoll) + '</dd><dt>Island</dt><dd>' + esc(islandName(a.location)) + '</dd><dt>Installation Premises</dt><dd>' + esc(a.location.address) + '</dd><dt>Phase</dt><dd>' + a.location.phase + ' phase</dd><dt>Tariff</dt><dd>' + esc(getTariff(a.tariffId).name) + '</dd></dl></div>' +
     '<div class="sec"><h3>Contact person</h3><dl class="kv"><dt>Name</dt><dd>' + esc(a.contact.name) + '</dd><dt>Phone</dt><dd>' + esc(a.contact.phone) + '</dd><dt>Email</dt><dd>' + esc(a.contact.email || '—') + '</dd></dl></div>' +
-    '<div class="sec"><h3>Dates &amp; deposit</h3><dl class="kv"><dt>Connection</dt><dd>' + connWhen(a) + '</dd><dt>Disconnection</dt><dd>' + fmtDate(a.reqDiscDate) + '</dd><dt>Duration</dt><dd>' + (a.reqConnDate && a.reqDiscDate ? diffDays(a.reqConnDate, a.reqDiscDate) + ' days' : '—') + '</dd><dt>Site survey</dt><dd>' + (a.surveyReq === 'Yes' ? 'Required before connection' : 'Not required') + '</dd><dt>kVA charge</dt><dd>' + (a.kvaChg === 'Yes' ? 'Yes — rating (Amps) entered by Technical Team at connection' : 'No') + '</dd><dt>Deposit</dt><dd>' + (a.deposit.required ? money(a.deposit.amount) + (a.isNew || a.deposit.status === 'Pending' ? ' <span class="hint">(this application)</span>' : ' · ' + a.deposit.status) : 'Not required') + '</dd>' + (a.status !== 'Connected' ? '<dt>Express charge</dt><dd>' + (function () { var x = wzExpress(); return x.amount > 0 ? '<b>' + money(x.amount) + '</b> <span class="hint">' + expressHow(a) + ' · ' + esc(x.ex.reason) + '</span>' : 'None'; })() + '</dd>' : '') + '</dl></div></div>' +
-    '<div class="sec"><h3>Amount to collect</h3>' + entryTotalsHtml(a) + '</div><div class="sec"><h3>Documents</h3>' + docs + '</div>' + (a.isNew && a.extra && extraCount() ? '<div class="sec"><h3>Additional applications</h3>' + extraSumHtml() + ''+ '</div>' : '') + (!a.reqConnDate ? '<div class="pill-note">No connection date yet. It can be forwarded without one; Work Order needs the dates before sending it to the connection team.</div>' : '');
+    '<div class="sec"><h3>Dates &amp; deposit</h3><dl class="kv"><dt>Connection</dt><dd>' + connWhen(a) + '</dd><dt>Disconnection</dt><dd>' + fmtDate(a.reqDiscDate) + '</dd><dt>Duration</dt><dd>' + (a.reqConnDate && a.reqDiscDate ? diffDays(a.reqConnDate, a.reqDiscDate) + ' days' : '—') + '</dd><dt>Site survey</dt><dd>' + (a.surveyReq === 'Yes' ? 'Required before connection' : 'Not required') + '</dd><dt>kVA charge</dt><dd>' + (a.kvaChg === 'Yes' ? 'Yes — rating (Amps) entered by Technical Team at connection' : 'No') + '</dd><dt>Deposit</dt><dd>' + (a.deposit.required ? money(a.deposit.amount) + (a.isNew || a.deposit.status === 'Pending' ? ' <span class="hint">(this application)</span>' : ' · ' + a.deposit.status) : 'Not required') + '</dd>' + '' + '</dl></div></div>' +
+    '<div class="sec"><h3>Total deposit</h3>' + entryTotalsHtml(a) + '</div><div class="sec"><h3>Documents</h3>' + docs + '</div>' + (a.isNew && a.extra && extraCount() ? '<div class="sec"><h3>Additional applications</h3>' + extraSumHtml() + ''+ '</div>' : '') + (!a.reqConnDate ? '<div class="pill-note">No connection date yet. It can be forwarded without one; Work Order needs the dates before sending it to the connection team.</div>' : '');
 }
 async function wzSubmit() {
   var btn = M('#wz-submit'); btn.disabled = true; btn.textContent = 'Saving…';
@@ -1176,7 +1228,7 @@ function viewApp(id) {
     conn = '<div class="sec"><h3>Connection ' + statusBadge(a.status) + '</h3><dl class="kv"><dt>Board</dt><dd>' + esc(c.boardName) + ' · ' + c.phase + ' phase · ' + meterLbl(c) + '</dd><dt>Connected on</dt><dd>' + fmtDate(c.date) + ' <span class="muted">(' + dcount + ' days' + (a.status === 'Connected' ? ' so far' : '') + ')</span></dd>' + (hasMeter(c) ? '<dt>Start reading</dt><dd>' + c.reading + ' <span class="muted">(carried forward)</span></dd><dt>Last billed reading</dt><dd>' + a.lastReading + '</dd>' : '') +
       '<dt>Cable</dt><dd>' + c.cableLength + ' m (free ' + c.freeLength + ' m' + (c.excessLength > 0 ? ', <b>excess ' + c.excessLength + ' m</b> · ' + esc(c.cableSize) + ' @ ' + money(c.cableRate) + '/m/day' : '') + ')</dd>' +
       '<dt>Rates</dt><dd>Rent ' + money(c.dailyRent) + '/day · Conn ' + money(c.connCharge) + ' · Disc ' + money(c.discCharge) + '</dd><dt>Technician</dt><dd>' + esc(c.technician) + '</dd>' +
-      '<dt>Scheduled disconnection</dt><dd>' + fmtDate(dsc.scheduledDate) + '</dd>' + (function () { var ni = noticeInfo(a); return ni ? '<dt>Customer notice</dt><dd>' + (ni.sent ? '✓ Emailed ' + fmtDT(ni.sent.at) + ' by ' + esc(ni.sent.by || '—') : ni.due ? '<span style="color:var(--bad)">Due now</span> — send before ' + fmtDate(ni.sd) : 'Not sent yet (' + ni.dur + '-day rental)') + '</dd>' : ''; })() + (dsc.date ? '<dt>Disconnected on</dt><dd>' + fmtDate(dsc.date) + (hasMeter(c) ? ' · final reading ' + dsc.reading : '') + ' · ' + esc(dsc.technician) + '</dd>' : '') +
+      '<dt>Scheduled disconnection</dt><dd>' + fmtDate(dsc.scheduledDate) + '</dd>' + (function () { var ni = noticeInfo(a); return ni ? '<dt>Customer notice</dt><dd>' + (ni.sent ? '✓ ' + esc(noticeSentText(ni.sent)) : ni.due ? '<span style="color:var(--bad)">Due now</span> — send before ' + fmtDate(ni.sd) : 'Not sent yet (' + ni.dur + '-day rental)') + '</dd>' : ''; })() + (dsc.date ? '<dt>Disconnected on</dt><dd>' + fmtDate(dsc.date) + (hasMeter(c) ? ' · final reading ' + dsc.reading : '') + ' · ' + esc(dsc.technician) + '</dd>' : '') +
       '<dt>Billed up to</dt><dd>' + fmtDate(a.billedUpTo) + '</dd>' + (c.remarks ? '<dt>Remarks</dt><dd>' + esc(c.remarks) + '</dd>' : '') + '</dl>' +
       (a.status === 'Connected' && dcount > st.maxDays ? '<div class="pill-note bad">Exceeded the maximum ' + st.maxDays + '-day rental period.</div>' : '') +
       (rr ? '<div class="pill-note bad">Meter reading request ' + rr.reqNo + ' sent to Billing team on ' + fmtDT(rr.createdAt) + '.</div>' : '') + '</div>';
@@ -3115,31 +3167,52 @@ function noticeFill(tpl, v) { return String(tpl || '').replace(/\{(\w+)\}/g, fun
 function noticeDraft(a) {
   var st = S.settings, ni = noticeInfo(a), ex = +st.extensionDays || 0;
   var v = { customer: a.customer.name, appNo: a.appNo, board: a.connection.boardName, meterNo: a.connection.meterNo, site: siteText(a.location), connDate: fmtDate(a.connection.date),
-    discDate: fmtDate(ni.sd), discDateLong: fmtLong(ni.sd), replyBy: fmtLong(ni.replyBy), extPeriod: ex + (ex === 1 ? ' day' : ' days'),
+    discDate: fmtDate(ni.sd), discDateLong: fmtLong(ni.sd), replyBy: fmtLong(ni.replyBy), replyByDate: fmtDate(ni.replyBy), extPeriod: ex + (ex === 1 ? ' day' : ' days'),
     maxDate: fmtDate(addDays(a.connection.date, +st.maxDays)), maxDays: st.maxDays, daysLeft: ni.left, duration: ni.dur, signature: st.noticeSignature || '' };
-  return { subject: noticeFill(st.noticeSubject, v), body: noticeFill(st.noticeBody, v) };
+  return { subject: noticeFill(st.noticeSubject, v), body: noticeFill(st.noticeBody, v), short: noticeFill(st.noticeShort, v) };
 }
+/* first number in the field, in international form; 7-digit numbers are Maldivian */
+function intlPhone(p) { var s = String(p || '').split(/[\/,;]/)[0].trim(), d = s.replace(/\D/g, ''); if (/^00/.test(d) && s.charAt(0) !== '+') d = d.slice(2); if (d.length === 7) d = '960' + d; return d.length >= 9 && d.length <= 15 ? d : ''; }
+function noticeSends(n) { return n ? n.sends || [{ via: n.via || 'Email', to: n.to, at: n.at, by: n.by }] : []; }
+function noticeSentText(n) { return noticeSends(n).map(function (x) { return x.via + ' ' + fmtDT(x.at) + (x.to ? ' to ' + x.to : '') + ' by ' + (x.by || '—'); }).join('; '); }
 function noticeModal(id) {
   var a = getApp(id), ni = noticeInfo(a); if (!a || !ni) return toast('Notice is only available for connected boards booked for more than ' + S.settings.noticeMinDays + ' days', true);
-  var d = noticeDraft(a); C = { appId: id, to: (a.customer.email || a.contact.email || ''), subject: d.subject, body: d.body };
-  var note = ni.sent ? '<div class="pill-note info" style="margin-bottom:12px">✓ Notice already sent on ' + fmtDT(ni.sent.at) + ' by ' + esc(ni.sent.by || '—') + (ni.sent.to ? ' to ' + esc(ni.sent.to) : '') + ' for this disconnection date. You can send it again if needed.</div>'
+  var d = noticeDraft(a), mail = a.customer.email || a.contact.email || '', ph = a.customer.phone || a.contact.phone || '';
+  C = { appId: id, via: mail ? 'Email' : 'WhatsApp', to: mail, phone: ph, subject: d.subject, body: d.body, short: d.short };
+  var note = ni.sent ? '<div class="pill-note info" style="margin-bottom:12px">✓ Already sent for this disconnection date: ' + esc(noticeSentText(ni.sent)) + '. You can send it again if needed.</div>'
     : ni.left > +S.settings.noticeDays ? '<div class="pill-note info" style="margin-bottom:12px">Disconnection is ' + ni.left + ' days away — the usual time to send this notice is ' + S.settings.noticeDays + ' day(s) before (' + fmtDate(addDays(ni.sd, -S.settings.noticeDays)) + ').</div>' : '';
   var warn = ni.replyBy < today() ? '<div class="pill-note bad" style="margin-bottom:12px">The extension reply-by date (' + fmtDate(ni.replyBy) + ') has already passed — review the wording before sending.</div>' : '';
-  openModal('Disconnection notice to customer', note + warn + '<div class="sec" style="margin-bottom:12px"><dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>Board</dt><dd>' + esc(a.connection.boardName) + ' · connected ' + fmtDate(a.connection.date) + ' (' + ni.dur + '-day rental)</dd><dt>Disconnection</dt><dd>' + fmtDate(ni.sd) + ' · ' + ni.left + ' day(s) away</dd><dt>Extension reply by</dt><dd>' + fmtDate(ni.replyBy) + '</dd></dl></div>' +
-    '<div class="grid g2">' + fld('To (customer email)', 'to', { type: 'email', req: 1, cls: 'span2', hint: a.customer.email || a.contact.email ? '' : 'No email on file for this customer — type one, or use Copy and send by other means.' }) + fld('Subject', 'subject', { cls: 'span2' }) + fld('Message', 'body', { area: 1, cls: 'span2' }) + '</div><div class="hint">Wording is set in Settings → Customer disconnection notice. You can edit this message before sending.</div><div id="n-err" class="err mt"></div>',
-    { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn" onclick="copyNotice()">Copy text</button><button class="btn pri" id="n-save" onclick="sendNotice()">✉ Open email &amp; mark as sent</button>' });
-  bindInputs(topModal(), C); topModal().querySelector('textarea').style.minHeight = '300px';
+  openModal('Extension / disconnection notice to customer', note + warn + '<div class="sec" style="margin-bottom:12px"><dl class="kv"><dt>Application</dt><dd>' + esc(a.appNo) + ' · ' + esc(a.customer.name) + '</dd><dt>Board</dt><dd>' + esc(a.connection.boardName) + ' · connected ' + fmtDate(a.connection.date) + ' (' + ni.dur + '-day rental)</dd><dt>Disconnection</dt><dd>' + fmtDate(ni.sd) + ' · ' + ni.left + ' day(s) away</dd><dt>Extension reply by</dt><dd>' + fmtDate(ni.replyBy) + '</dd></dl></div><div id="n-form"></div><div id="n-err" class="err mt"></div>',
+    { wide: true, foot: '<button class="btn" onclick="closeModal()">Cancel</button><button class="btn" onclick="copyNotice()">Copy text</button><button class="btn pri" id="n-save" onclick="sendNotice()"></button>' });
+  noticeVia(C.via);
 }
-function copyNotice() { navigator.clipboard.writeText('Subject: ' + C.subject + '\n\n' + C.body).then(function () { toast('Email text copied'); }, function () { toast('Copy failed', true); }); }
+function noticeVia(v) {
+  C.via = v; var a = getApp(C.appId), em = v === 'Email', el = M('#n-form'), cp = a.contact.phone && intlPhone(a.contact.phone) !== intlPhone(a.customer.phone);
+  el.innerHTML = '<div class="flex" style="margin-bottom:12px"><span class="hint">Send by</span>' + ['Email', 'SMS', 'WhatsApp'].map(function (x) { return '<button class="btn sm' + (x === v ? ' pri' : '') + '" aria-pressed="' + (x === v) + '" ' + oc('noticeVia', x) + '>' + x + '</button>'; }).join('') + '</div><div class="grid g2">' +
+    (em ? fld('To (customer email)', 'to', { type: 'email', req: 1, cls: 'span2', hint: C.to ? '' : 'No email on file — type one, or send by SMS or WhatsApp.' }) + fld('Subject', 'subject', { cls: 'span2' }) + fld('Message', 'body', { area: 1, cls: 'span2' })
+      : fld('To (mobile number)', 'phone', { type: 'tel', req: 1, cls: 'span2', hint: 'Maldives numbers need no country code; add it for other numbers.' + (cp ? ' Site contact: ' + esc(a.contact.name) + ' ' + esc(a.contact.phone) + ' <a class="lnk" onclick="noticeContact()">use this</a>' : '') }) + fld('Message', 'short', { area: 1, cls: 'span2' })) +
+    '</div><div class="hint" id="n-len"></div><div class="hint">' + (v === 'SMS' ? 'Opens the SMS app of this phone. On a computer without one, use Copy text. ' : v === 'WhatsApp' ? 'Opens WhatsApp with the message ready to send. ' : '') + 'Wording is set in Settings → Customer disconnection notice. You can edit this message before sending.</div>';
+  bindInputs(el, C, function () { M('#n-err').textContent = ''; noticeLen(); }); el.querySelector('textarea').style.minHeight = em ? '300px' : '110px'; M('#n-err').textContent = '';
+  M('#n-save').textContent = (em ? '✉ Open email' : v === 'SMS' ? 'Open SMS' : 'Open WhatsApp') + ' & mark as sent'; noticeLen();
+}
+function noticeContact() { C.phone = getApp(C.appId).contact.phone; M('[data-k="phone"]').value = C.phone; }
+/* an SMS holds 160 characters (153 each when joined); 70 / 67 when a character is outside the basic set */
+function smsParts(t) { var u = /[^\n\r\x20-\x5F\x61-\x7E£¥èéùìòÇØøÅåÆæßÉÄÖÑÜ§¿äöñüà]/.test(t), n = t.length; return { n: n, parts: n <= (u ? 70 : 160) ? 1 : Math.ceil(n / (u ? 67 : 153)) }; }
+function noticeLen() { var e = M('#n-len'); if (C.via !== 'SMS') { e.textContent = ''; return; } var p = smsParts(C.short); e.textContent = p.n + ' characters · ' + p.parts + ' SMS'; }
+function copyNotice() { navigator.clipboard.writeText(C.via === 'Email' ? 'Subject: ' + C.subject + '\n\n' + C.body : C.short).then(function () { toast('Message copied'); }, function () { toast('Copy failed', true); }); }
 async function sendNotice() {
-  var a0 = getApp(C.appId), err = M('#n-err'), to = String(C.to || '').trim();
-  if (!to || to.indexOf('@') < 1) return err.textContent = 'Enter the customer’s email address.';
-  if (!String(C.body).trim()) return err.textContent = 'The message is empty.';
-  var ni = noticeInfo(a0), a = clone(a0), mail = 'mailto:' + encodeURIComponent(to) + '?subject=' + encodeURIComponent(C.subject) + '&body=' + encodeURIComponent(C.body);
-  a.disconnection = Object.assign({}, a.disconnection, { notice: { forDate: ni.sd, at: Date.now(), by: officer() || 'Staff', to: to } });
-  logEntry(a, 'Disconnection notice emailed to ' + to + ' (disconnection ' + fmtDate(ni.sd) + ', extension reply by ' + fmtDate(ni.replyBy) + ')');
-  M('#n-save').disabled = true;
-  try { await saveDoc('apps', a); closeModal(); toast('Notice marked as sent'); location.href = mail; } catch (e) { M('#n-save').disabled = false; }
+  var a0 = getApp(C.appId), err = M('#n-err'), em = C.via === 'Email', to = String((em ? C.to : C.phone) || '').trim(), num = em ? '' : intlPhone(to), text = String(em ? C.body : C.short).trim(), via = C.via, ni = noticeInfo(a0);
+  if (em && to.indexOf('@') < 1) return err.textContent = 'Enter the customer’s email address.';
+  if (!em && !num) return err.textContent = 'Enter a valid mobile number.';
+  if (!text) return err.textContent = 'The message is empty.';
+  if (!ni) return err.textContent = 'This notice no longer applies — the disconnection date was changed.';
+  var url = em ? 'mailto:' + encodeURIComponent(to) + '?subject=' + encodeURIComponent(C.subject) + '&body=' + encodeURIComponent(C.body) : via === 'SMS' ? 'sms:+' + num + '?&body=' + encodeURIComponent(text) : 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
+  M('#n-save').disabled = true; if (!em) to = '+' + num;
+  var win = via === 'WhatsApp' ? window.open(url, '_blank') : null;   // opened inside the click, or the browser blocks it
+  var a = clone(a0), rec = { via: via, to: to, at: Date.now(), by: officer() || 'Staff' };
+  a.disconnection.notice = Object.assign({ forDate: ni.sd, sends: noticeSends(ni.sent).concat([rec]) }, rec);
+  logEntry(a, 'Disconnection notice sent by ' + via + ' to ' + to + ' (disconnection ' + fmtDate(ni.sd) + ', extension reply by ' + fmtDate(ni.replyBy) + ')');
+  try { await saveDoc('apps', a); closeModal(); toast('Notice marked as sent by ' + via); if (!win) location.href = url; } catch (e) { M('#n-save').disabled = false; }
 }
 
 /* ---------- METER CHANGEOVER (board setup) ---------- */
@@ -3302,7 +3375,7 @@ function viewSettings() {
     expressCard(st) + holidaysCard(st) + handoverCard(st) +
     teamRightsCard(st) +
     '<div class="card"><h2>Item price list</h2><div class="hint" style="margin-bottom:10px">Used for site-survey quotations and damage charges (suggestions and default rates). Items not on the list can still be typed in freely.</div><div class="tw"><table class="mini"><thead><tr><th>Item</th><th style="width:110px">Unit</th><th style="width:130px">Rate (MVR)</th><th></th></tr></thead><tbody>' + (st.itemCatalog || []).map(function (c, i) { return '<tr><td><input value="' + esc(c.name) + '" onchange="S.settings.itemCatalog[' + i + '].name=this.value"></td><td><input value="' + esc(c.unit || '') + '" onchange="S.settings.itemCatalog[' + i + '].unit=this.value"></td><td><input type="number" min="0" step="0.01" value="' + esc(c.rate) + '" onchange="S.settings.itemCatalog[' + i + '].rate=+this.value"></td><td class="right"><button class="btn sm bad" onclick="S.settings.itemCatalog.splice(' + i + ',1);render(true)">×</button></td></tr>'; }).join('') + '</tbody></table></div><div class="flex mt"><button class="btn sm" onclick="S.settings.itemCatalog.push({id:uid(),name:\'\',unit:\'pcs\',rate:0});render(true)">＋ Add item</button></div><div class="grid g3 mt">' + n('Quotation valid for (days)', 'quoteValidDays') + '</div></div>' +
-    '<div class="card"><h2>Customer disconnection notice</h2><div class="hint" style="margin-bottom:10px">For rentals planned longer than the minimum below, the team gets an <b>✉ Notice</b> button (and a dashboard alert) to email the customer before the disconnection date.</div><div class="grid g3">' + n('Offer notice when rental is longer than (days)', 'noticeMinDays') + n('Send notice — days before disconnection', 'noticeDays', 'Alert appears from this many days before.') + n('Extension reply deadline — days before disconnection', 'extensionDays', 'Shown as the “reply by” date in the email.') + '</div><div class="grid g2 mt">' + tx('Email subject', 'noticeSubject') + tx('Signature / sender name', 'noticeSignature') + '</div><div class="field mt"><label>Email message</label><textarea rows="14" style="min-height:260px" onchange="S.settings.noticeBody=this.value">' + esc(st.noticeBody) + '</textarea><div class="hint">Placeholders: {customer} {appNo} {board} {meterNo} {site} {connDate} {discDate} {discDateLong} {replyBy} {extPeriod} {maxDate} {maxDays} {daysLeft} {duration} {signature}</div></div><div class="flex mt"><button class="btn sm" onclick="S.settings.noticeSubject=defaultSettings().noticeSubject;S.settings.noticeBody=defaultSettings().noticeBody;render(true)">Reset wording to default</button></div></div>' +
+    '<div class="card"><h2>Customer disconnection notice</h2><div class="hint" style="margin-bottom:10px">For rentals planned longer than the minimum below, the team gets an <b>✉ Notice</b> button (and a dashboard alert) to tell the customer by email, SMS or WhatsApp before the disconnection date.</div><div class="grid g3">' + n('Offer notice when rental is longer than (days)', 'noticeMinDays') + n('Send notice — days before disconnection', 'noticeDays', 'Alert appears from this many days before.') + n('Extension reply deadline — days before disconnection', 'extensionDays', 'Shown as the “reply by” date in the message.') + '</div><div class="grid g2 mt">' + tx('Email subject', 'noticeSubject') + tx('Signature / sender name', 'noticeSignature') + '</div><div class="field mt"><label>Email message</label><textarea rows="14" style="min-height:260px" onchange="S.settings.noticeBody=this.value">' + esc(st.noticeBody) + '</textarea><div class="hint">Placeholders: {customer} {appNo} {board} {meterNo} {site} {connDate} {discDate} {discDateLong} {replyBy} {extPeriod} {maxDate} {maxDays} {daysLeft} {duration} {signature}</div></div><div class="field mt"><label>Short message for SMS and WhatsApp</label><textarea rows="3" onchange="S.settings.noticeShort=this.value;render(true)">' + esc(st.noticeShort) + '</textarea><div class="hint">Same placeholders, plus {replyByDate} for the short date. Keep the finished message within 160 characters to fit one SMS.</div></div><div class="flex mt"><button class="btn sm" onclick="S.settings.noticeShort=defaultSettings().noticeShort;S.settings.noticeSubject=defaultSettings().noticeSubject;S.settings.noticeBody=defaultSettings().noticeBody;render(true)">Reset wording to default</button></div></div>' +
     '<div class="card"><div class="flex between" style="margin-bottom:10px"><h2 style="margin:0">Required documents</h2><button class="btn sm" onclick="S.settings.docTypes.push({id:uid(),name:\'\',required:false});render(true)">＋ Add document</button></div><div class="tw"><table><tbody>' + docs + '</tbody></table></div></div>' +
     '<div class="card"><h2>Data</h2><div class="sub" style="margin-bottom:10px">Mode: <b>' + (MODE === 'firebase' ? 'Firebase (cloud sync)' : 'Local — data stays in this browser. Add your Firebase config at the top of the file to share across teams.') + '</b></div><div class="flex"><button class="btn" onclick="exportData()">Export backup (JSON)</button>' + (MODE === 'local' ? '<label class="btn">Import backup<input type="file" accept=".json" style="display:none" onchange="importData(this)"></label>' : '') + '<button class="btn" onclick="loadDemo()">Load demo data</button>' + (MODE === 'local' ? '<button class="btn bad" onclick="resetAll()">Reset all data</button>' : '') + '</div></div>';
 }
@@ -3320,7 +3393,7 @@ async function saveSettingsBtn() {
   if (st.kvaRate === '' || isNaN(st.kvaRate) || +st.kvaRate < 0) return toast('Enter a valid kVA rental amount per kVA per day', true);
   if (!st.tariffs.some(tariffActive)) return toast('At least one tariff category must be active', true);
   if (+st.noticeDays <= +st.extensionDays) return toast('Notice must be sent earlier than the extension reply deadline', true);
-  if (!String(st.noticeBody || '').trim() || !String(st.noticeSubject || '').trim()) return toast('Customer notice needs a subject and message', true);
+  if (!String(st.noticeShort || '').trim() || !String(st.noticeBody || '').trim() || !String(st.noticeSubject || '').trim()) return toast('Customer notice needs a subject and message', true);
   for (var i = 0; i < st.tariffs.length; i++) {
     var t = st.tariffs[i]; if (!String(t.name).trim()) return toast('Every tariff needs a name', true);
     if (t.bands.filter(function (b) { return b.upto === ''; }).length !== 1) return toast(t.name + ': exactly one band must have no upper limit (blank)', true);
